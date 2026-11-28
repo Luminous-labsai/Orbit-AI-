@@ -1,0 +1,10 @@
+{
+  "name": "Remix Orbit",
+  "description": "AI agent workspace for tasks, schedules \u0026 automations, knowledge library, integrations, and privacy settings.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

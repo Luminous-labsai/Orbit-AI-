@@ -1,0 +1,767 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  Copy,
+  Download,
+  Edit3,
+  ExternalLink,
+  Eye,
+  FileDown,
+  FileSpreadsheet,
+  FileText,
+  FolderPlus,
+  Loader2,
+  Play,
+  Presentation,
+  Printer,
+  Send,
+  Share2,
+  Table2,
+  Terminal,
+  X,
+} from 'lucide-react';
+import { ArtifactItem, IntegrationItem } from '../types/orbit';
+import { MarkdownRenderer, renderInlineMarkdown } from './MarkdownRenderer';
+import {
+  exportArtifactToFile,
+  exportToGoogleDocsViaComposio,
+  exportToNotionViaComposio,
+  printArtifactPdf,
+} from '../utils/exportArtifact';
+import {
+  extractPreviewableMarkup,
+  extractPrimaryCodeBlock,
+  parseSlidesFromMarkdown,
+  parseTableFromMarkdown,
+} from '../utils/workspaceMemory';
+
+interface ArtifactCanvasPaneProps {
+  artifact: ArtifactItem;
+  integrations?: IntegrationItem[];
+  isRevising?: boolean;
+  onUpdateArtifact: (updated: ArtifactItem) => void;
+  onReviseArtifact: (instruction: string) => void;
+  onSaveToLibrary: (artifact: ArtifactItem) => void;
+  onOpenIntegrations?: () => void;
+  onClose: () => void;
+  onNotify?: (title: string, description?: string) => void;
+  supabaseToken?: string | null;
+}
+
+export function ArtifactCanvasPane({
+  artifact,
+  integrations = [],
+  isRevising = false,
+  onUpdateArtifact,
+  onReviseArtifact,
+  onSaveToLibrary,
+  onOpenIntegrations,
+  onClose,
+  onNotify,
+  supabaseToken,
+}: ArtifactCanvasPaneProps) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [revisionInput, setRevisionInput] = useState('');
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState<'gdocs' | 'notion' | null>(null);
+  const [sandboxRunning, setSandboxRunning] = useState(false);
+  const [sandboxOutput, setSandboxOutput] = useState<{
+    ok: boolean;
+    language: string;
+    stdout: string;
+    stderr: string;
+    exitCode: number | null;
+    durationMs: number;
+    error?: string;
+  } | null>(null);
+  const [showHtmlPreview, setShowHtmlPreview] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  const slides = artifact.slides ?? [];
+  const primaryCodeBlock = extractPrimaryCodeBlock(artifact.content);
+  const previewableMarkup = extractPreviewableMarkup(artifact.content);
+
+  useEffect(() => {
+    setSlideIndex(0);
+    setSandboxOutput(null);
+    setShowHtmlPreview(false);
+  }, [artifact.id]);
+
+  useEffect(() => {
+    if (slides.length > 0 && slideIndex >= slides.length) {
+      setSlideIndex(slides.length - 1);
+    }
+  }, [slides.length, slideIndex]);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(e.target as Node)
+      ) {
+        setExportMenuOpen(false);
+      }
+    };
+    if (exportMenuOpen) {
+      document.addEventListener('mousedown', handleOutsideClick);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+    };
+  }, [exportMenuOpen]);
+
+  const googleDocsConnected = integrations.some(
+    (i) => i.id === 'int-google-docs' && i.connected
+  );
+  const notionConnected = integrations.some(
+    (i) => i.id === 'int-notion' && i.connected
+  );
+  const hasConnectedExportToolkit = googleDocsConnected || notionConnected;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(artifact.content);
+    } catch {
+      // ignore
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleExportPdf = () => {
+    setExportMenuOpen(false);
+    printArtifactPdf(artifact);
+    onNotify?.('PDF export initiated', 'Use system dialog to save or print as PDF');
+  };
+
+  const handleExportDocx = () => {
+    setExportMenuOpen(false);
+    const { filename } = exportArtifactToFile(artifact, 'docx');
+    onNotify?.('Exported Word document', `${filename} downloaded`);
+  };
+
+  const handleExportMarkdown = () => {
+    setExportMenuOpen(false);
+    const { filename } = exportArtifactToFile(artifact, 'markdown');
+    onNotify?.('Exported Markdown source', `${filename} downloaded`);
+  };
+
+  const handleExportGoogleDocs = async () => {
+    setExportBusy('gdocs');
+    try {
+      const res = await exportToGoogleDocsViaComposio(artifact, supabaseToken);
+      if (res.ok) {
+        onNotify?.(
+          'Exported to Google Docs',
+          res.docUrl
+            ? `Created live document: ${res.title}`
+            : `Created Google Doc: ${res.title}`
+        );
+        setExportMenuOpen(false);
+      } else {
+        onNotify?.('Google Docs export notice', res.error || 'Could not export to Google Docs');
+      }
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleExportNotion = async () => {
+    setExportBusy('notion');
+    try {
+      const res = await exportToNotionViaComposio(artifact, supabaseToken);
+      if (res.ok) {
+        onNotify?.(
+          'Exported to Notion',
+          res.pageUrl
+            ? `Created live page: ${res.title}`
+            : `Created Notion page: ${res.title}`
+        );
+        setExportMenuOpen(false);
+      } else {
+        onNotify?.('Notion export notice', res.error || 'Could not export to Notion');
+      }
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleRevisionSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isRevising || !revisionInput.trim()) return;
+    onReviseArtifact(revisionInput);
+    setRevisionInput('');
+  };
+
+  const handleRunInSandbox = async () => {
+    if (!primaryCodeBlock?.runnableLanguage || sandboxRunning) return;
+    setSandboxRunning(true);
+    setSandboxOutput(null);
+    try {
+      const res = await fetch('/api/sandbox/run', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(supabaseToken ? { Authorization: `Bearer ${supabaseToken}` } : {}),
+        },
+        body: JSON.stringify({
+          code: primaryCodeBlock.code,
+          language: primaryCodeBlock.runnableLanguage,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === 'object') {
+        setSandboxOutput(data);
+        onNotify?.(
+          data.ok ? 'Sandbox run completed' : 'Sandbox execution finished with errors',
+          `${data.language} · ${data.durationMs ?? 0}ms`
+        );
+      } else {
+        setSandboxOutput({
+          ok: false,
+          language: primaryCodeBlock.runnableLanguage,
+          stdout: '',
+          stderr: `HTTP ${res.status}: Sandbox failed to respond`,
+          exitCode: 1,
+          durationMs: 0,
+        });
+      }
+    } catch (err) {
+      setSandboxOutput({
+        ok: false,
+        language: primaryCodeBlock.runnableLanguage,
+        stdout: '',
+        stderr: err instanceof Error ? err.message : 'Network error running sandbox',
+        exitCode: 1,
+        durationMs: 0,
+      });
+    } finally {
+      setSandboxRunning(false);
+    }
+  };
+
+  const renderKindIcon = () => {
+    switch (artifact.kind) {
+      case 'slides':
+        return <Presentation className="h-4 w-4 text-orbit-purple" />;
+      case 'table':
+        return <Table2 className="h-4 w-4 text-orbit-teal" />;
+      case 'code':
+        return <Code2 className="h-4 w-4 text-orbit-blue-text" />;
+      default:
+        return <FileText className="h-4 w-4 text-orbit-teal" />;
+    }
+  };
+
+  const activeSlide = slides[Math.min(slideIndex, Math.max(0, slides.length - 1))];
+  const hasEmbeddedPipeTable = /^\|[^\n]+\|\s*$/m.test(artifact.content);
+
+  return (
+    <section
+      aria-label="Artifact Canvas"
+      className="flex h-full flex-col bg-orbit-surface"
+    >
+      {/* Artifact Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-orbit-border-soft px-3.5 py-2.5 sm:px-4 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-orbit-subtle">
+            {renderKindIcon()}
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="truncate text-[13.5px] font-semibold text-orbit-ink">
+                {artifact.title}
+              </h2>
+              <span className="shrink-0 rounded-full bg-orbit-lavender px-2 py-0.5 text-[10.5px] font-semibold text-orbit-lavender-text tabular-nums">
+                v{artifact.version}
+              </span>
+            </div>
+            <div className="truncate text-[11px] text-orbit-muted-2">
+              {isRevising ? 'Revising with Gemini...' : `Updated ${artifact.updatedAt}`}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {primaryCodeBlock?.runnableLanguage && (
+            <button
+              type="button"
+              disabled={sandboxRunning}
+              onClick={() => void handleRunInSandbox()}
+              aria-label="Run code in isolated sandbox"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-orbit-teal-soft px-2 py-1 text-[11.5px] font-semibold text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:cursor-wait disabled:opacity-60"
+            >
+              {sandboxRunning ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Play className="h-3 w-3 fill-current" />
+              )}
+              <span>Run in Sandbox</span>
+            </button>
+          )}
+          {previewableMarkup && (
+            <button
+              type="button"
+              onClick={() => setShowHtmlPreview((prev) => !prev)}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                showHtmlPreview
+                  ? 'bg-orbit-lavender text-orbit-lavender-text'
+                  : 'text-orbit-ink-secondary hover:bg-orbit-pill'
+              }`}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>{showHtmlPreview ? 'Source' : 'Preview HTML'}</span>
+            </button>
+          )}
+          {artifact.kind !== 'slides' && (
+            <button
+              type="button"
+              onClick={() => setIsEditing((prev) => !prev)}
+              aria-label={isEditing ? 'Preview artifact' : 'Edit artifact'}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium transition-colors ${
+                isEditing
+                  ? 'bg-orbit-lavender text-orbit-lavender-text'
+                  : 'text-orbit-ink-secondary hover:bg-orbit-pill'
+              }`}
+            >
+              {isEditing ? (
+                <>
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>Preview</span>
+                </>
+              ) : (
+                <>
+                  <Edit3 className="h-3.5 w-3.5" />
+                  <span>Edit</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label="Copy artifact"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink"
+          >
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-orbit-teal" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          {/* Direct Multi-Format Export Dropdown */}
+          <div className="relative" ref={exportMenuRef}>
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((prev) => !prev)}
+              aria-expanded={exportMenuOpen}
+              aria-label="Export artifact in multiple formats"
+              title="Export artifact"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium transition-colors ${
+                exportMenuOpen
+                  ? 'bg-orbit-lavender text-orbit-lavender-text'
+                  : 'text-orbit-ink-secondary hover:bg-orbit-pill'
+              }`}
+            >
+              <Download className="h-3.5 w-3.5 text-orbit-teal" />
+              <span>Export</span>
+              <ChevronDown className="h-3 w-3 text-orbit-muted-2" />
+            </button>
+
+            {exportMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Export formats"
+                className="absolute right-0 z-40 mt-1 w-64 rounded-xl border border-orbit-border bg-orbit-surface p-1.5 shadow-xl"
+              >
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-orbit-muted-2">
+                  Direct Export Formats
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportPdf}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-lavender text-orbit-purple">
+                    <Printer className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold">PDF Document (.pdf)</div>
+                    <div className="text-[11px] text-orbit-muted-2">Print or save as PDF</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportDocx}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-teal-soft text-orbit-teal">
+                    <FileDown className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold">Word Document (.docx)</div>
+                    <div className="text-[11px] text-orbit-muted-2">Formatted Office doc</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportMarkdown}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-subtle text-orbit-muted">
+                    <FileText className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold">Markdown (.md)</div>
+                    <div className="text-[11px] text-orbit-muted-2">Raw markdown source</div>
+                  </div>
+                </button>
+
+                <div className="my-1 border-t border-orbit-border-soft" />
+
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-orbit-muted-2">
+                  Connected Composio Toolkits
+                </div>
+
+                {googleDocsConnected && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={exportBusy !== null}
+                    onClick={handleExportGoogleDocs}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle disabled:cursor-wait disabled:opacity-60"
+                  >
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-blue-soft text-orbit-blue-text">
+                      {exportBusy === 'gdocs' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-semibold">Google Docs</div>
+                      <div className="text-[11px] text-orbit-muted-2">Create live doc via Composio</div>
+                    </div>
+                  </button>
+                )}
+
+                {notionConnected && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={exportBusy !== null}
+                    onClick={handleExportNotion}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle disabled:cursor-wait disabled:opacity-60"
+                  >
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-slate-soft text-orbit-ink-secondary">
+                      {exportBusy === 'notion' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Share2 className="h-3.5 w-3.5" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-semibold">Notion Workspace</div>
+                      <div className="text-[11px] text-orbit-muted-2">Create live page via Composio</div>
+                    </div>
+                  </button>
+                )}
+
+                {!hasConnectedExportToolkit && (
+                  <div className="px-2.5 py-1.5 text-[11.5px] text-orbit-muted-2">
+                    No export toolkits connected yet.
+                  </div>
+                )}
+
+                {(!googleDocsConnected || !notionConnected) && onOpenIntegrations && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onOpenIntegrations();
+                    }}
+                    className="mt-0.5 flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11.5px] font-medium text-orbit-teal hover:bg-orbit-subtle"
+                  >
+                    <span>Connect export apps in Integrations</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onSaveToLibrary(artifact)}
+            aria-label="Save artifact to Library"
+            title="Save to Library"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink"
+          >
+            <FolderPlus className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Artifact Canvas"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Artifact Body */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+        {isEditing ? (
+          <textarea
+            aria-label="Edit artifact content"
+            value={artifact.content}
+            onChange={(e) => {
+              const nextContent = e.target.value;
+              const nextSlides =
+                artifact.kind === 'slides'
+                  ? parseSlidesFromMarkdown(nextContent) ?? artifact.slides
+                  : artifact.slides;
+              const nextTable =
+                artifact.kind === 'table'
+                  ? parseTableFromMarkdown(nextContent) ?? artifact.tableData
+                  : artifact.tableData;
+              onUpdateArtifact({
+                ...artifact,
+                content: nextContent,
+                slides: nextSlides,
+                tableData: nextTable,
+                updatedAt: 'Edited just now',
+              });
+            }}
+            className="h-full min-h-[320px] w-full resize-none rounded-xl border border-orbit-border bg-orbit-surface-soft p-4 font-mono text-[13px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
+          />
+        ) : artifact.kind === 'slides' && activeSlide ? (
+          <div className="space-y-4">
+            {/* Slide Deck Card */}
+            <div className="flex min-h-[260px] flex-col justify-between rounded-2xl border border-orbit-border bg-gradient-to-br from-orbit-surface to-orbit-lavender-soft p-6 shadow-xs">
+              <div>
+                <div className="text-[11.5px] font-semibold tracking-wide text-orbit-lavender-accent">
+                  {activeSlide.kicker}
+                </div>
+                <h3 className="mt-2 text-[20px] font-semibold tracking-tight text-orbit-ink">
+                  {activeSlide.title}
+                </h3>
+                <ul className="mt-4 space-y-2.5">
+                  {activeSlide.bullets.map((b, i) => (
+                    <li
+                      key={i}
+                      className="flex items-start gap-2.5 text-[13.5px] leading-relaxed text-orbit-ink-secondary"
+                    >
+                      <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-orbit-teal" />
+                      <span>{renderInlineMarkdown(b)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              {activeSlide.note && (
+                <div className="mt-5 border-t border-orbit-border-soft pt-3 text-[12px] text-orbit-muted-2">
+                  Speaker note: {renderInlineMarkdown(activeSlide.note)}
+                </div>
+              )}
+            </div>
+
+            {/* Slide Navigation */}
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                disabled={slideIndex === 0}
+                onClick={() => setSlideIndex((i) => Math.max(0, i - 1))}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border px-3 py-1.5 text-[12.5px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                <span>Prev</span>
+              </button>
+
+              <div className="flex items-center gap-1.5">
+                {slides.map((s, idx) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    aria-label={`Go to slide ${idx + 1}`}
+                    onClick={() => setSlideIndex(idx)}
+                    className={`h-2 rounded-full transition-all ${
+                      idx === slideIndex
+                        ? 'w-5 bg-orbit-cta'
+                        : 'w-2 bg-orbit-border-strong hover:bg-orbit-subtle-ink'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={slideIndex >= slides.length - 1}
+                onClick={() =>
+                  setSlideIndex((i) => Math.min(slides.length - 1, i + 1))
+                }
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border px-3 py-1.5 text-[12.5px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span>Next</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        ) : artifact.kind === 'table' && hasEmbeddedPipeTable ? (
+          <MarkdownRenderer content={artifact.content} />
+        ) : artifact.kind === 'table' && artifact.tableData ? (
+          <div className="overflow-x-auto rounded-xl border border-orbit-border">
+            <table className="w-full border-collapse text-left text-[13px]">
+              <thead className="bg-orbit-surface-soft text-orbit-ink-secondary">
+                <tr>
+                  {artifact.tableData.headers.map((h, i) => (
+                    <th
+                      key={i}
+                      className="border-b border-orbit-border-soft px-3.5 py-2.5 font-semibold"
+                    >
+                      {renderInlineMarkdown(h)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-orbit-border-subtle">
+                {artifact.tableData.rows.map((row, rIdx) => (
+                  <tr key={rIdx} className="hover:bg-orbit-surface-soft/60">
+                    {row.map((cell, cIdx) => (
+                      <td key={cIdx} className="px-3.5 py-2.5 text-orbit-ink-body">
+                        {renderInlineMarkdown(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : showHtmlPreview && previewableMarkup ? (
+          <div className="overflow-hidden rounded-xl border border-orbit-border bg-white">
+            <div className="flex items-center justify-between border-b border-orbit-border-soft bg-orbit-surface-soft px-3 py-1.5 text-[11px] font-medium text-orbit-muted">
+              <span>Live {previewableMarkup.kind.toUpperCase()} Sandbox Preview</span>
+              <button
+                type="button"
+                onClick={() => setShowHtmlPreview(false)}
+                className="cursor-pointer text-orbit-teal hover:underline"
+              >
+                View source
+              </button>
+            </div>
+            <iframe
+              title="Live HTML artifact preview"
+              sandbox="allow-scripts"
+              srcDoc={previewableMarkup.markup}
+              className="h-[360px] w-full border-0 bg-white"
+            />
+          </div>
+        ) : artifact.content.trim() ? (
+          <div className="space-y-4">
+            <MarkdownRenderer content={artifact.content} />
+            {sandboxOutput && (
+              <div
+                aria-label="Sandbox execution output"
+                className="overflow-hidden rounded-xl border border-orbit-border bg-orbit-surface-soft"
+              >
+                <div className="flex items-center justify-between border-b border-orbit-border-soft px-3 py-2 text-[11.5px]">
+                  <div className="flex items-center gap-2 font-medium text-orbit-ink">
+                    <Terminal className="h-3.5 w-3.5 text-orbit-teal" />
+                    <span>Sandbox ({sandboxOutput.language})</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
+                        sandboxOutput.ok
+                          ? 'bg-orbit-teal-soft text-orbit-teal'
+                          : 'bg-orbit-danger-soft text-orbit-danger'
+                      }`}
+                    >
+                      exit {sandboxOutput.exitCode ?? (sandboxOutput.ok ? 0 : 1)} · {sandboxOutput.durationMs}ms
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSandboxOutput(null)}
+                    aria-label="Dismiss sandbox output"
+                    className="cursor-pointer rounded p-0.5 text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {sandboxOutput.error && (
+                  <div className="border-b border-orbit-danger-border bg-orbit-danger-soft/70 px-3 py-2 text-[11.5px] text-orbit-danger">
+                    {sandboxOutput.error}
+                  </div>
+                )}
+                <pre className="max-h-48 overflow-auto p-3 font-mono text-[11.5px] leading-relaxed text-orbit-ink">
+                  {sandboxOutput.stdout || sandboxOutput.stderr
+                    ? [
+                        sandboxOutput.stdout ? sandboxOutput.stdout.trimEnd() : '',
+                        sandboxOutput.stderr ? `[stderr]\n${sandboxOutput.stderr.trimEnd()}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join('\n')
+                    : '(Process exited with no stdout/stderr output)'}
+                </pre>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex min-h-[220px] items-center justify-center rounded-2xl border border-dashed border-orbit-border bg-orbit-surface-soft/60 p-6 text-center text-[13px] text-orbit-muted-2">
+            Waiting for live output from Orbit...
+          </div>
+        )}
+      </div>
+
+      {/* Inline Revision Input (Claude Canvas style) */}
+      <form
+        onSubmit={handleRevisionSubmit}
+        className="border-t border-orbit-border-soft bg-orbit-surface-soft/70 p-3"
+      >
+        <div className="flex items-center gap-2 rounded-xl border border-orbit-border bg-orbit-surface px-3 py-1.5 focus-within:border-orbit-teal">
+          <input
+            type="text"
+            aria-label="Ask Orbit to revise artifact"
+            value={revisionInput}
+            disabled={isRevising}
+            onChange={(e) => setRevisionInput(e.target.value)}
+            placeholder={
+              isRevising
+                ? 'Orbit is revising this artifact...'
+                : 'Ask Orbit to revise this artifact...'
+            }
+            className="w-full bg-transparent text-[13px] text-orbit-ink placeholder:text-orbit-faint focus:outline-none disabled:opacity-60"
+          />
+          <button
+            type="submit"
+            disabled={isRevising || !revisionInput.trim()}
+            aria-label="Apply artifact revision"
+            className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-orbit-cta text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isRevising ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Send className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}

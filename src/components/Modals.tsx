@@ -1,0 +1,1686 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CalendarClock,
+  Check,
+  ExternalLink,
+  FileText,
+  Folder,
+  Loader2,
+  Mail,
+  MessageSquare,
+  Play,
+  Puzzle,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { extractEmailsFromResult, ParsedReadTestOutcome } from '../utils/emailFormatter';
+import {
+  ActiveWorkspaceTask,
+  IntegrationItem,
+  LibraryFile,
+  OrbitView,
+  RecentTask,
+  ScheduleItem,
+} from '../types/orbit';
+import {
+  ComposioStatusResponse,
+  ComposioToolSummary,
+  INTEGRATION_CAPABILITY_META,
+  getToolkitForIntegration,
+  pickToolForIntegration,
+} from '../utils/composio';
+import { IntegrationBrandIcon, LibraryFileBadge } from './OrbitIcons';
+
+export interface IntegrationsBackendStatus {
+  composioConfigured: boolean;
+  composioMode?: string;
+  geminiConfigured: boolean;
+  supabaseConfigured?: boolean;
+  connectedToolkits: string[];
+  availableReadWriteApps: string[];
+}
+
+interface ModalShellProps {
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}
+
+function ModalShell({ title, subtitle, onClose, children }: ModalShellProps) {
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [onClose]);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-[1.5px] sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[90dvh] w-full max-w-[540px] overflow-y-auto rounded-2xl border border-orbit-border bg-orbit-surface p-4 shadow-2xl sm:p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-[18px] font-semibold text-orbit-ink">{title}</h2>
+            {subtitle && (
+              <p className="mt-1 text-[13px] text-orbit-muted">{subtitle}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`Close ${title}`}
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="mt-5">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export function ReviewModal({
+  task,
+  onClose,
+  onApprove,
+}: {
+  task: ActiveWorkspaceTask;
+  onClose: () => void;
+  onApprove: (editedMessage: string) => void;
+}) {
+  const [draft, setDraft] = useState(task.reviewSummary);
+
+  return (
+    <ModalShell
+      title="Review before sending"
+      subtitle={`${task.title} • ${task.sourcesCount} sources`}
+      onClose={onClose}
+    >
+      <div className="rounded-xl border border-orbit-lavender-border bg-orbit-lavender-soft p-3.5">
+        <div className="flex items-center gap-2 text-[12.5px] font-medium text-orbit-lavender-text">
+          <ShieldCheck className="h-4 w-4 text-orbit-lavender-accent" />
+          <span>Confirmation required by your privacy settings</span>
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <label
+          htmlFor="review-dispatch-draft"
+          className="block text-[12.5px] font-medium text-orbit-ink-secondary"
+        >
+          Message & summary to dispatch
+        </label>
+        <textarea
+          id="review-dispatch-draft"
+          rows={4}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface p-3 text-[13.5px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
+        />
+      </div>
+
+      <div className="mt-5 flex items-center justify-end gap-2.5">
+        <button
+          type="button"
+          onClick={onClose}
+          className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={() => onApprove(draft)}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+        >
+          <Check className="h-4 w-4" />
+          <span>Approve & send</span>
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
+export function FilePreviewModal({
+  file,
+  onClose,
+  onUseInTask,
+  onRemove,
+}: {
+  file: LibraryFile;
+  onClose: () => void;
+  onUseInTask: (file: LibraryFile) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <ModalShell
+      title={file.name}
+      subtitle={`${file.typeLabel} • ${file.sizeLabel} • Added ${file.addedDate}`}
+      onClose={onClose}
+    >
+      <div className="flex items-center gap-3 rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5">
+        <LibraryFileBadge extension={file.extension} />
+        <div className="min-w-0">
+          <div className="text-[13px] font-semibold text-orbit-ink">
+            Indexed in Orbit Library
+          </div>
+          <div className="text-[12px] text-orbit-muted">
+            {file.location} • Available as context for tasks & schedules
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <div className="text-[12.5px] font-semibold text-orbit-ink-secondary">
+          Orbit document overview
+        </div>
+        <p className="mt-1.5 text-[13.5px] leading-relaxed text-orbit-muted">
+          {file.summary ||
+            'Document indexed and ready for Orbit semantic search, comparisons, and automated summaries.'}
+        </p>
+      </div>
+
+      {file.content && (
+        <div className="mt-4">
+          <div className="text-[12.5px] font-semibold text-orbit-ink-secondary">
+            Extracted content preview
+          </div>
+          <pre className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl border border-orbit-border bg-orbit-surface-soft p-3 font-mono text-[11.5px] leading-relaxed text-orbit-ink-body">
+            {file.content.slice(0, 3000)}
+            {file.content.length > 3000 ? '\n…' : ''}
+          </pre>
+        </div>
+      )}
+
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-orbit-border-subtle pt-4">
+        <button
+          type="button"
+          onClick={() => {
+            onRemove(file.id);
+            onClose();
+          }}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-medium text-orbit-danger hover:bg-orbit-danger-soft"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          <span>Remove</span>
+        </button>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer rounded-xl border border-orbit-border px-4 py-2 text-[13px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+          >
+            Close
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onUseInTask(file);
+              onClose();
+            }}
+            className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+          >
+            Summarize with Orbit
+          </button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+}
+
+export function IntegrationManageModal({
+  integration,
+  onClose,
+  onToggle,
+  onSyncNow,
+  composioStatus,
+  composioTools = [],
+  backendStatus,
+  supabaseToken,
+  onNotify,
+  onMarkConnected,
+}: {
+  integration: IntegrationItem;
+  onClose: () => void;
+  onToggle: (id: string) => void;
+  onSyncNow: (item: IntegrationItem) => void;
+  composioStatus?: ComposioStatusResponse | null;
+  composioTools?: ComposioToolSummary[];
+  backendStatus?: IntegrationsBackendStatus | null;
+  supabaseToken?: string | null;
+  onNotify?: (title: string, description?: string) => void;
+  onMarkConnected?: (id: string, connected: boolean, lastSynced?: string) => void;
+}) {
+  const isComposio = integration.id === 'int-composio';
+  const isWebSearch = integration.id === 'int-web-search';
+  const meta = INTEGRATION_CAPABILITY_META[integration.id];
+  const toolkit = getToolkitForIntegration(integration.id);
+
+  const composioConfigured = Boolean(
+    backendStatus?.composioConfigured ?? composioStatus?.configured
+  );
+  const geminiConfigured = Boolean(backendStatus?.geminiConfigured);
+  const liveToolkitConnected = Boolean(
+    toolkit &&
+      backendStatus?.connectedToolkits?.some(
+        (t) => t.toLowerCase() === toolkit.toLowerCase()
+      )
+  );
+
+  const defaultReadTool = pickToolForIntegration(composioTools, integration.id, 'read');
+  const defaultWriteTool = pickToolForIntegration(composioTools, integration.id, 'write');
+
+  const [connecting, setConnecting] = useState(false);
+  const [connectUrl, setConnectUrl] = useState<string | null>(null);
+  const [connectMessage, setConnectMessage] = useState<string | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
+
+  const [readQuery, setReadQuery] = useState(
+    isWebSearch ? 'Latest enterprise AI workspace benchmarks 2026' : ''
+  );
+  const [readLoading, setReadLoading] = useState(false);
+  const [readResult, setReadResult] = useState<string | null>(null);
+  const [readOutcome, setReadOutcome] = useState<ParsedReadTestOutcome | null>(null);
+  const [readWebResult, setReadWebResult] = useState<{
+    answer: string;
+    sources: Array<{ title: string; url: string }>;
+  } | null>(null);
+  const [showRawJson, setShowRawJson] = useState(false);
+  const [readError, setReadError] = useState<string | null>(null);
+
+  const [writeText, setWriteText] = useState('');
+  const [writeConfirmed, setWriteConfirmed] = useState(false);
+  const [writeLoading, setWriteLoading] = useState(false);
+  const [writeResult, setWriteResult] = useState<string | null>(null);
+  const [writeError, setWriteError] = useState<string | null>(null);
+
+  const authHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(supabaseToken ? { Authorization: `Bearer ${supabaseToken}` } : {}),
+  };
+
+  const handleAuthorizeOAuth = async () => {
+    setConnecting(true);
+    setConnectUrl(null);
+    setConnectMessage(null);
+    setConnectError(null);
+    try {
+      const res = await fetch(`/api/integrations/${integration.id}/connect`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        connectUrl?: string;
+        connected?: boolean;
+        message?: string;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok) {
+        setConnectError(
+          data?.error || `Unable to start ${integration.name} OAuth flow (HTTP ${res.status}).`
+        );
+        return;
+      }
+
+      if (data.connectUrl) {
+        setConnectUrl(data.connectUrl);
+        setConnectMessage(
+          data.message ||
+            `Complete ${integration.name} authorization in the opened tab, then click Sync now.`
+        );
+        window.open(data.connectUrl, 'orbit_oauth', 'width=620,height=720');
+        onNotify?.(`OAuth link ready for ${integration.name}`);
+      } else if (data.connected) {
+        onMarkConnected?.(integration.id, true, 'Live connected');
+        setConnectMessage(data.message || `${integration.name} is active.`);
+        onNotify?.(`Connected ${integration.name}`);
+      }
+    } catch {
+      setConnectError('Network error reaching Orbit server.');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleRunRead = async () => {
+    setReadLoading(true);
+    setReadError(null);
+    setReadResult(null);
+    setReadOutcome(null);
+    setReadWebResult(null);
+    setShowRawJson(false);
+    try {
+      const res = await fetch(`/api/integrations/${integration.id}/action`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          operation: 'read',
+          query: readQuery.trim() || undefined,
+          text: readQuery.trim() || undefined,
+          toolSlug: defaultReadTool?.slug,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        toolSlug?: string;
+        result?: unknown;
+      } | null;
+      if (!res.ok || !data?.ok) {
+        setReadError(data?.error || `Read failed (HTTP ${res.status}).`);
+        return;
+      }
+      const outcome = extractEmailsFromResult(data.result);
+      setReadOutcome(outcome);
+
+      if (
+        isWebSearch &&
+        data.result &&
+        typeof data.result === 'object' &&
+        'answer' in data.result &&
+        typeof (data.result as { answer?: unknown }).answer === 'string'
+      ) {
+        const resObj = data.result as {
+          answer: string;
+          sources?: Array<{ title?: string; url?: string }>;
+        };
+        setReadWebResult({
+          answer: resObj.answer,
+          sources: Array.isArray(resObj.sources)
+            ? resObj.sources
+                .filter((s): s is { title?: string; url: string } => typeof s?.url === 'string')
+                .map((s) => ({ title: s.title || s.url, url: s.url }))
+            : [],
+        });
+      }
+
+      setReadResult(JSON.stringify(data.result, null, 2));
+      onNotify?.(`${integration.name} read succeeded`);
+    } catch {
+      setReadError('Unable to reach server for read action.');
+    } finally {
+      setReadLoading(false);
+    }
+  };
+
+  const handleRunWrite = async () => {
+    if (!writeConfirmed) {
+      setWriteError('Please confirm Orbit may perform this write action first.');
+      return;
+    }
+    if (!writeText.trim()) {
+      setWriteError('Enter a payload or message to write.');
+      return;
+    }
+    setWriteLoading(true);
+    setWriteError(null);
+    setWriteResult(null);
+    try {
+      const res = await fetch(`/api/integrations/${integration.id}/action`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          operation: 'write',
+          confirmed: true,
+          text: writeText.trim(),
+          toolSlug: defaultWriteTool?.slug,
+          arguments: { text: writeText.trim() },
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        result?: unknown;
+      } | null;
+      if (!res.ok || !data?.ok) {
+        setWriteError(data?.error || `Write failed (HTTP ${res.status}).`);
+        return;
+      }
+      setWriteResult(JSON.stringify(data.result, null, 2));
+      setWriteConfirmed(false);
+      onNotify?.(`${integration.name} write executed`);
+    } catch {
+      setWriteError('Unable to reach server for write action.');
+    } finally {
+      setWriteLoading(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title={
+        integration.connected
+          ? `Manage ${integration.name}`
+          : `Connect ${integration.name}`
+      }
+      subtitle={integration.description}
+      onClose={onClose}
+    >
+      <div className="flex items-center justify-between gap-3.5 rounded-xl border border-orbit-border bg-orbit-surface-soft p-4">
+        <div className="flex min-w-0 items-center gap-3.5">
+          <IntegrationBrandIcon iconKey={integration.iconKey} />
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold text-orbit-ink">
+              {integration.name}
+            </div>
+            <div className="text-[12.5px] text-orbit-muted">
+              {integration.permissionText}
+            </div>
+          </div>
+        </div>
+        <span
+          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+            (isWebSearch && geminiConfigured) ||
+            (isComposio && composioConfigured) ||
+            liveToolkitConnected
+              ? 'bg-orbit-teal-soft text-orbit-teal'
+              : 'bg-orbit-pill text-orbit-muted'
+          }`}
+        >
+          {isWebSearch
+            ? geminiConfigured
+              ? 'Live Gemini Search'
+              : 'Setup needed'
+            : isComposio
+            ? composioConfigured
+              ? 'Live Server Proxy'
+              : 'Setup needed'
+            : liveToolkitConnected
+            ? 'Live OAuth Active'
+            : composioConfigured
+            ? 'Ready to Authorize'
+            : 'Requires COMPOSIO_API_KEY'}
+        </span>
+      </div>
+
+      {isComposio ? (
+        <div className="mt-4 space-y-3">
+          <div className="space-y-2 rounded-xl border border-orbit-lavender-border bg-orbit-lavender-soft p-3.5 text-[12.5px] text-orbit-ink-secondary">
+            <div className="flex items-center gap-2 font-medium text-orbit-lavender-text">
+              <ShieldCheck className="h-4 w-4 text-orbit-lavender-accent" />
+              <span>
+                {composioConfigured
+                  ? `Server proxy active (${composioStatus?.mode === 'consumer-mcp' ? 'Composio MCP' : 'Composio REST v3'})`
+                  : 'Server environment setup required'}
+              </span>
+            </div>
+            <p className="leading-relaxed text-orbit-muted">
+              {composioConfigured
+                ? 'Your Composio API key stays securely on the backend server. Orbit proxies tool discovery, OAuth connections, and read/write execution.'
+                : 'Set the COMPOSIO_API_KEY environment variable on your server (.env or deployment Secrets) to enable live OAuth connections plus real read and write across Google Drive, Gmail, Calendar, Slack, and Notion.'}
+            </p>
+          </div>
+
+          {composioTools.length > 0 && (
+            <div className="rounded-xl border border-orbit-border bg-orbit-surface-soft p-3">
+              <div className="mb-2 flex items-center justify-between text-[12px] font-semibold text-orbit-ink">
+                <span>Available Composio tools</span>
+                <span className="rounded-full bg-orbit-teal-soft px-2 py-0.5 text-[11px] font-medium text-orbit-teal tabular-nums">
+                  {composioTools.length}
+                </span>
+              </div>
+              <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                {composioTools.slice(0, 8).map((tool) => (
+                  <div
+                    key={tool.slug}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1.5 text-[12px]"
+                  >
+                    <span className="truncate font-mono text-orbit-ink">{tool.slug}</span>
+                    <span className="shrink-0 rounded-full bg-orbit-pill px-2 py-0.5 text-[10.5px] font-medium text-orbit-muted">
+                      {tool.toolkit}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="mt-4 space-y-2 rounded-xl border border-orbit-lavender-border bg-orbit-lavender-soft p-3.5 text-[12.5px] text-orbit-ink-secondary">
+          <div className="flex items-center gap-2 font-medium text-orbit-lavender-text">
+            <ShieldCheck className="h-4 w-4 text-orbit-lavender-accent" />
+            <span>
+              {isWebSearch ? 'Grounded live search via Gemini' : 'Scoped OAuth read & write'}
+            </span>
+          </div>
+          <p className="leading-relaxed text-orbit-muted">
+            {isWebSearch
+              ? 'Uses Google Search grounding on the server when GEMINI_API_KEY is configured.'
+              : `Authorize ${integration.name} via Composio OAuth so Orbit can read context and execute confirmed write actions.`}
+          </p>
+        </div>
+      )}
+
+      {/* OAuth Authorize Status & Link */}
+      {!isWebSearch && !isComposio && (
+        <div className="mt-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={connecting}
+              onClick={handleAuthorizeOAuth}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-orbit-teal-strong bg-orbit-teal-soft px-3.5 py-2 text-[12.5px] font-medium text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:opacity-60"
+            >
+              {connecting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ExternalLink className="h-3.5 w-3.5" />
+              )}
+              <span>Authorize via OAuth</span>
+            </button>
+            {connectUrl && (
+              <a
+                href={connectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-orbit-teal underline"
+              >
+                <span>Open auth link</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+          </div>
+          {connectMessage && (
+            <p className="rounded-lg bg-orbit-teal-soft px-3 py-2 text-[12px] text-orbit-teal">
+              {connectMessage}
+            </p>
+          )}
+          {connectError && (
+            <p className="flex items-start gap-1.5 rounded-lg bg-orbit-danger-soft px-3 py-2 text-[12px] text-orbit-danger">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{connectError}</span>
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Live Read & Write Tester */}
+      <div className="mt-4 space-y-3 rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5">
+        <div className="text-[12.5px] font-semibold text-orbit-ink">
+          Live Read & Write Tester
+        </div>
+
+        {/* Read test */}
+        <div className="space-y-2">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              aria-label={`Read query for ${integration.name}`}
+              value={readQuery}
+              onChange={(e) => setReadQuery(e.target.value)}
+              placeholder={
+                isWebSearch
+                  ? 'Enter web search query...'
+                  : meta?.readLabel || 'Optional read filter or query...'
+              }
+              className="min-w-0 flex-1 rounded-xl border border-orbit-border bg-orbit-surface px-3 py-1.5 text-[12.5px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={readLoading}
+              onClick={handleRunRead}
+              className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-orbit-border-strong bg-orbit-surface px-3.5 py-1.5 text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar disabled:opacity-60"
+            >
+              {readLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              <span>{isWebSearch ? 'Search Web' : 'Run Read Test'}</span>
+            </button>
+          </div>
+          {readError && (
+            <p className="rounded-lg bg-orbit-danger-soft px-2.5 py-1.5 text-[12px] text-orbit-danger">
+              {readError}
+            </p>
+          )}
+          {readOutcome?.isEmailList ? (
+            <div className="mt-2 space-y-2">
+              <div className="flex items-center justify-between rounded-lg bg-orbit-teal-soft/70 px-2.5 py-1.5 text-[11.5px] font-medium text-orbit-teal">
+                <div className="flex items-center gap-1.5">
+                  <Mail className="h-3.5 w-3.5" />
+                  <span>
+                    {readOutcome.summaryMessage ||
+                      `${readOutcome.emails.length} ${
+                        readOutcome.emails.length === 1 ? 'email' : 'emails'
+                      } retrieved from inbox`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowRawJson((prev) => !prev)}
+                  className="cursor-pointer text-[11px] font-medium underline hover:text-orbit-ink"
+                >
+                  {showRawJson ? 'Hide raw JSON' : 'View raw JSON'}
+                </button>
+              </div>
+
+              {readOutcome.emails.length > 0 ? (
+                <div className="max-h-56 space-y-2 overflow-y-auto pr-0.5">
+                  {readOutcome.emails.map((email) => (
+                    <div
+                      key={email.id}
+                      className="rounded-xl border border-orbit-border bg-orbit-surface p-2.5 shadow-2xs transition-colors hover:border-orbit-teal/50"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {email.unread && (
+                            <span
+                              title="Unread"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-orbit-teal"
+                            />
+                          )}
+                          <h5 className="truncate text-[12.5px] font-semibold text-orbit-ink">
+                            {email.subject}
+                          </h5>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10.5px] text-orbit-muted-2">
+                          {email.date}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-orbit-muted">
+                        <span className="font-medium text-orbit-ink-secondary">{email.from}</span>
+                        {email.to && (
+                          <span className="truncate text-orbit-muted-2">→ {email.to}</span>
+                        )}
+                      </div>
+                      {email.snippet && (
+                        <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-orbit-ink-body">
+                          {email.snippet}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-orbit-border bg-orbit-surface px-3 py-3 text-center text-[12px] text-orbit-muted">
+                  No emails matched this Gmail query.
+                </div>
+              )}
+
+              {showRawJson && readResult && (
+                <pre className="max-h-36 overflow-auto rounded-lg border border-orbit-border bg-orbit-surface p-2.5 font-mono text-[10.5px] leading-relaxed text-orbit-ink">
+                  {readResult}
+                </pre>
+              )}
+            </div>
+          ) : readWebResult ? (
+            <div className="mt-2 space-y-2">
+              <div className="flex items-center justify-between rounded-lg bg-orbit-teal-soft/70 px-2.5 py-1.5 text-[11.5px] font-medium text-orbit-teal">
+                <div className="flex items-center gap-1.5">
+                  <Search className="h-3.5 w-3.5" />
+                  <span>
+                    Grounded answer · {readWebResult.sources.length}{' '}
+                    {readWebResult.sources.length === 1 ? 'source' : 'sources'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowRawJson((prev) => !prev)}
+                  className="cursor-pointer text-[11px] font-medium underline hover:text-orbit-ink"
+                >
+                  {showRawJson ? 'Hide raw JSON' : 'View raw JSON'}
+                </button>
+              </div>
+              <div className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl border border-orbit-border bg-orbit-surface p-3 text-[12px] leading-relaxed text-orbit-ink">
+                {readWebResult.answer}
+              </div>
+              {readWebResult.sources.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {readWebResult.sources.slice(0, 6).map((src, idx) => (
+                    <a
+                      key={`${src.url}-${idx}`}
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex max-w-[220px] items-center gap-1 truncate rounded-lg border border-orbit-border bg-orbit-surface px-2 py-1 text-[11px] text-orbit-teal hover:bg-orbit-pill"
+                    >
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{src.title}</span>
+                    </a>
+                  ))}
+                </div>
+              )}
+              {showRawJson && readResult && (
+                <pre className="max-h-36 overflow-auto rounded-lg border border-orbit-border bg-orbit-surface p-2.5 font-mono text-[10.5px] leading-relaxed text-orbit-ink">
+                  {readResult}
+                </pre>
+              )}
+            </div>
+          ) : readResult ? (
+            <div className="mt-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-orbit-muted-2">
+                <span>Read result output</span>
+                <button
+                  type="button"
+                  onClick={() => setShowRawJson((prev) => !prev)}
+                  className="cursor-pointer text-[10.5px] underline hover:text-orbit-ink"
+                >
+                  {showRawJson ? 'Compact view' : 'Expand view'}
+                </button>
+              </div>
+              <pre
+                className={`overflow-auto rounded-lg border border-orbit-border bg-orbit-surface p-2.5 text-[11px] leading-relaxed text-orbit-ink ${
+                  showRawJson ? 'max-h-52' : 'max-h-28'
+                }`}
+              >
+                {readResult}
+              </pre>
+            </div>
+          ) : null}
+        </div>
+
+        {/* Write test (non-search apps) */}
+        {!isWebSearch && (
+          <div className="space-y-2 border-t border-orbit-border-subtle pt-3">
+            <input
+              type="text"
+              aria-label={`Write payload for ${integration.name}`}
+              value={writeText}
+              onChange={(e) => setWriteText(e.target.value)}
+              placeholder={
+                meta?.writePlaceholder || `Content to write in ${integration.name}...`
+              }
+              className="w-full rounded-xl border border-orbit-border bg-orbit-surface px-3 py-1.5 text-[12.5px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
+            />
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-orbit-ink-secondary">
+              <input
+                type="checkbox"
+                checked={writeConfirmed}
+                onChange={(e) => {
+                  setWriteConfirmed(e.target.checked);
+                  if (writeError) setWriteError(null);
+                }}
+                className="mt-0.5 rounded border-orbit-border accent-orbit-teal-strong"
+              />
+              <span>
+                I confirm Orbit may execute this write action in {integration.name}
+              </span>
+            </label>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={writeLoading}
+                onClick={handleRunWrite}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-3.5 py-1.5 text-[12.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover disabled:opacity-60"
+              >
+                {writeLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                <span>Execute Write</span>
+              </button>
+            </div>
+            {writeError && (
+              <p className="rounded-lg bg-orbit-danger-soft px-2.5 py-1.5 text-[12px] text-orbit-danger">
+                {writeError}
+              </p>
+            )}
+            {writeResult && (
+              <pre className="max-h-36 overflow-auto rounded-lg border border-orbit-border bg-orbit-surface p-2.5 text-[11px] leading-relaxed text-orbit-ink">
+                {writeResult}
+              </pre>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        {integration.connected ? (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                onToggle(integration.id);
+                onClose();
+              }}
+              className="cursor-pointer rounded-xl border border-orbit-danger-border bg-orbit-surface px-4 py-2 text-[13px] font-medium text-orbit-danger hover:bg-orbit-danger-soft"
+            >
+              Disconnect
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="cursor-pointer rounded-xl border border-orbit-border px-4 py-2 text-[13px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+              >
+                Done
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSyncNow(integration);
+                  onClose();
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-4 py-2 text-[13px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Sync now</span>
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-xl border border-orbit-border px-4 py-2 text-[13px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (isComposio) {
+                  onSyncNow(integration);
+                  onClose();
+                } else {
+                  void handleAuthorizeOAuth();
+                }
+              }}
+              className="cursor-pointer rounded-xl bg-orbit-teal-strong px-5 py-2 text-[13px] font-medium text-white hover:bg-orbit-teal-strong-hover"
+            >
+              {isComposio
+                ? composioConfigured
+                  ? 'Verify & Sync Composio'
+                  : 'Check Server Connection'
+                : 'Authorize & Connect'}
+            </button>
+          </>
+        )}
+      </div>
+    </ModalShell>
+  );
+}
+
+export function CreateScheduleModal({
+  initialTitle = '',
+  initialPrompt = '',
+  onClose,
+  onCreate,
+}: {
+  initialTitle?: string;
+  initialPrompt?: string;
+  onClose: () => void;
+  onCreate: (
+    title: string,
+    cadence: string,
+    iconType: ScheduleItem['iconType'],
+    prompt?: string
+  ) => void;
+}) {
+  const [title, setTitle] = useState(initialTitle);
+  const [cadence, setCadence] = useState('Every Monday, 9:00 AM');
+  const [iconType, setIconType] = useState<ScheduleItem['iconType']>('doc');
+  const [prompt, setPrompt] = useState(initialPrompt);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !cadence.trim()) {
+      setError('Please enter both a schedule name and cadence.');
+      return;
+    }
+    onCreate(title, cadence, iconType, prompt);
+    onClose();
+  };
+
+  return (
+    <ModalShell
+      title="Create schedule"
+      subtitle="Set up a recurring task Orbit runs automatically."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+            Schedule name
+          </label>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="e.g., Weekly competitor brief"
+            className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+            Cadence
+          </label>
+          <input
+            type="text"
+            value={cadence}
+            onChange={(e) => setCadence(e.target.value)}
+            className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+            Category
+          </label>
+          <select
+            value={iconType}
+            onChange={(e) => setIconType(e.target.value as ScheduleItem['iconType'])}
+            className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
+          >
+            <option value="doc">Research & documents</option>
+            <option value="mail">Inbox & digest</option>
+            <option value="calendar">Calendar & check-in</option>
+          </select>
+        </div>
+
+        <div>
+          <label
+            htmlFor="schedule-prompt-input"
+            className="block text-[13px] font-medium text-orbit-ink-secondary"
+          >
+            Task prompt / instructions
+          </label>
+          <textarea
+            id="schedule-prompt-input"
+            rows={3}
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="Optional instructions Orbit executes on each scheduled run..."
+            className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13px] leading-relaxed text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
+          />
+        </div>
+
+        {error && <p className="text-xs font-medium text-orbit-danger">{error}</p>}
+
+        <div className="flex justify-end gap-2.5 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer rounded-xl border border-orbit-border px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+          >
+            Create schedule
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function AddAutomationModal({
+  onClose,
+  onCreate,
+}: {
+  onClose: () => void;
+  onCreate: (trigger: string, action: string) => void;
+}) {
+  const [trigger, setTrigger] = useState('When a file is added');
+  const [action, setAction] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trigger.trim() || !action.trim()) {
+      setError('Please enter both a trigger and an action.');
+      return;
+    }
+    onCreate(trigger, action);
+    onClose();
+  };
+
+  return (
+    <ModalShell
+      title="Add automation"
+      subtitle="Define a trigger and the action Orbit should perform."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+            Trigger
+          </label>
+          <input
+            type="text"
+            value={trigger}
+            onChange={(e) => setTrigger(e.target.value)}
+            className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+            Action
+          </label>
+          <input
+            type="text"
+            value={action}
+            onChange={(e) => {
+              setAction(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="e.g., extract action items to Slack"
+            className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
+          />
+        </div>
+
+        {error && <p className="text-xs font-medium text-orbit-danger">{error}</p>}
+
+        <div className="flex justify-end gap-2.5 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer rounded-xl border border-orbit-border px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+          >
+            Add automation
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function RequestIntegrationModal({
+  onClose,
+}: {
+  onClose: () => void;
+}) {
+  const [toolName, setToolName] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!toolName.trim()) return;
+    setSubmitted(true);
+  };
+
+  return (
+    <ModalShell
+      title="Request an integration"
+      subtitle="Tell us which tool you want Orbit to support next."
+      onClose={onClose}
+    >
+      {submitted ? (
+        <div className="space-y-4">
+          <div className="flex items-center gap-2.5 rounded-xl bg-orbit-teal-soft p-4 text-[13.5px] font-medium text-orbit-teal">
+            <Check className="h-4 w-4 shrink-0" />
+            <span>Request received for {toolName}. Thanks for your input.</span>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+              Tool or service name
+            </label>
+            <input
+              type="text"
+              required
+              value={toolName}
+              onChange={(e) => setToolName(e.target.value)}
+              placeholder="e.g., Linear, Jira, Figma, Confluence"
+              className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
+            />
+          </div>
+          <div className="flex justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-xl border border-orbit-border px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+            >
+              Submit request
+            </button>
+          </div>
+        </form>
+      )}
+    </ModalShell>
+  );
+}
+
+export function FeedbackModal({ onClose }: { onClose: () => void }) {
+  const [message, setMessage] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = message.trim();
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: trimmed }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || 'Could not submit feedback right now.');
+        return;
+      }
+      setSent(true);
+    } catch {
+      setError('Unable to reach server to submit feedback.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title="Send feedback"
+      subtitle="Share ideas or issues with the Orbit workspace team."
+      onClose={onClose}
+    >
+      {sent ? (
+        <div className="space-y-4">
+          <div className="flex items-center gap-2.5 rounded-xl bg-orbit-teal-soft p-4 text-[13.5px] font-medium text-orbit-teal">
+            <Check className="h-4 w-4 shrink-0" />
+            <span>Feedback submitted. Thank you.</span>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <textarea
+            required
+            rows={4}
+            value={message}
+            onChange={(e) => {
+              setMessage(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="Tell us what works well or what could be improved..."
+            className="w-full rounded-xl border border-orbit-border bg-orbit-surface p-3 text-[13.5px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
+          />
+          {error && <p className="text-xs font-medium text-orbit-danger">{error}</p>}
+          <div className="flex justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-xl border border-orbit-border px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || !message.trim()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover disabled:opacity-50"
+            >
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>Submit feedback</span>
+            </button>
+          </div>
+        </form>
+      )}
+    </ModalShell>
+  );
+}
+
+export function AllTasksModal({
+  tasks,
+  onSelectTask,
+  onDeleteTask,
+  onClose,
+}: {
+  tasks: RecentTask[];
+  onSelectTask: (task: RecentTask) => void;
+  onDeleteTask?: (taskId: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Completed' | 'In progress'>('All');
+
+  const filtered = tasks.filter((t) => {
+    const matchesStatus = statusFilter === 'All' || t.status === statusFilter;
+    const q = query.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      t.title.toLowerCase().includes(q) ||
+      (t.prompt || '').toLowerCase().includes(q);
+    return matchesStatus && matchesQuery;
+  });
+
+  return (
+    <ModalShell
+      title="All workspace tasks"
+      subtitle="Search, filter, or reopen tasks in your workspace."
+      onClose={onClose}
+    >
+      <div className="mb-3 space-y-2.5">
+        <div className="relative flex items-center">
+          <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-orbit-muted-2" />
+          <input
+            type="text"
+            aria-label="Search workspace tasks"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter tasks by title or prompt..."
+            className="w-full rounded-xl border border-orbit-border bg-orbit-surface py-2 pr-3 pl-8 text-[13px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(['All', 'Completed', 'In progress'] as const).map((status) => (
+            <button
+              key={status}
+              type="button"
+              onClick={() => setStatusFilter(status)}
+              className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                statusFilter === status
+                  ? 'bg-orbit-lavender-pill text-orbit-lavender-ink'
+                  : 'border border-orbit-border bg-orbit-surface text-orbit-muted hover:text-orbit-ink'
+              }`}
+            >
+              {status}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="max-h-[320px] space-y-2 overflow-y-auto">
+        {filtered.length > 0 ? (
+          filtered.map((task) => (
+            <div
+              key={task.id}
+              className="flex items-center justify-between gap-2 rounded-xl border border-orbit-border p-2.5 transition-colors hover:bg-orbit-sidebar"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectTask(task);
+                  onClose();
+                }}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+              >
+                <FileText className="h-4 w-4 shrink-0 text-orbit-muted-2" />
+                <div className="min-w-0">
+                  <div className="truncate text-[13.5px] font-medium text-orbit-ink">
+                    {task.title}
+                  </div>
+                  <div className="text-[12px] text-orbit-muted-2">{task.updatedAt}</div>
+                </div>
+              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="rounded-full bg-orbit-pill px-2.5 py-0.5 text-[11px] font-medium text-orbit-ink-secondary">
+                  {task.status}
+                </span>
+                {onDeleteTask && (
+                  <button
+                    type="button"
+                    aria-label={`Delete task ${task.title}`}
+                    onClick={() => onDeleteTask(task.id)}
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-orbit-subtle-ink hover:bg-orbit-danger-soft hover:text-orbit-danger"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        ) : (
+          <div className="py-8 text-center text-[13px] text-orbit-muted-2">
+            No workspace tasks match your filter.
+          </div>
+        )}
+      </div>
+    </ModalShell>
+  );
+}
+
+export function CommandPaletteModal({
+  recentTasks,
+  libraryFiles,
+  onClose,
+  onNavigate,
+  onSelectRecentTask,
+  onPreviewFile,
+  onOpenCreateSchedule,
+}: {
+  recentTasks: RecentTask[];
+  libraryFiles: LibraryFile[];
+  onClose: () => void;
+  onNavigate: (view: OrbitView) => void;
+  onSelectRecentTask: (task: RecentTask) => void;
+  onPreviewFile: (file: LibraryFile) => void;
+  onOpenCreateSchedule: () => void;
+}) {
+  const [query, setQuery] = useState('');
+
+  const items: Array<{
+    id: string;
+    label: string;
+    hint: string;
+    icon: React.ComponentType<{ className?: string }>;
+    action: () => void;
+  }> = [
+    {
+      id: 'nav-tasks',
+      label: 'Go to Tasks',
+      hint: 'Workspace prompt & activity',
+      icon: MessageSquare,
+      action: () => onNavigate('tasks'),
+    },
+    {
+      id: 'nav-automations',
+      label: 'Go to Schedules & automations',
+      hint: 'Recurring digests & triggers',
+      icon: CalendarClock,
+      action: () => onNavigate('automations'),
+    },
+    {
+      id: 'nav-library',
+      label: 'Go to Library',
+      hint: 'Files and knowledge',
+      icon: Folder,
+      action: () => onNavigate('library'),
+    },
+    {
+      id: 'nav-integrations',
+      label: 'Go to Integrations',
+      hint: 'Connected apps & tools',
+      icon: Puzzle,
+      action: () => onNavigate('integrations'),
+    },
+    {
+      id: 'nav-settings',
+      label: 'Go to Settings',
+      hint: 'Privacy & safety preferences',
+      icon: Settings,
+      action: () => onNavigate('settings'),
+    },
+    {
+      id: 'action-schedule',
+      label: 'Create new schedule',
+      hint: 'Automations',
+      icon: CalendarClock,
+      action: onOpenCreateSchedule,
+    },
+    ...recentTasks.slice(0, 3).map((t) => ({
+      id: `cmd-task-${t.id}`,
+      label: `Open task: ${t.title}`,
+      hint: 'Recent task',
+      icon: FileText,
+      action: () => onSelectRecentTask(t),
+    })),
+    ...libraryFiles.slice(0, 4).map((f) => ({
+      id: `cmd-file-${f.id}`,
+      label: `Inspect file: ${f.name}`,
+      hint: 'Library',
+      icon: Folder,
+      action: () => {
+        onNavigate('library');
+        onPreviewFile(f);
+      },
+    })),
+  ];
+
+  const filtered = items.filter(
+    (item) =>
+      item.label.toLowerCase().includes(query.trim().toLowerCase()) ||
+      item.hint.toLowerCase().includes(query.trim().toLowerCase())
+  );
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-3 pt-12 backdrop-blur-[1.5px] sm:px-4 sm:pt-24"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-orbit-border bg-orbit-surface shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-2.5 border-b border-orbit-border-subtle px-4 py-3">
+          <Search className="h-4 w-4 text-orbit-muted-2" />
+          <input
+            autoFocus
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search sections, recent tasks, or library files..."
+            className="w-full bg-transparent text-[14px] text-orbit-ink placeholder:text-orbit-subtle-ink focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded px-1.5 py-0.5 text-[11px] font-medium text-orbit-muted-2 hover:bg-orbit-pill"
+          >
+            ESC
+          </button>
+        </div>
+
+        <div className="max-h-[340px] overflow-y-auto p-2">
+          {filtered.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  item.action();
+                  onClose();
+                }}
+                className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-orbit-sidebar"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0 text-orbit-muted" />
+                  <span className="truncate text-[13.5px] font-medium text-orbit-ink">
+                    {item.label}
+                  </span>
+                </div>
+                <span className="ml-3 shrink-0 text-[12px] text-orbit-muted-2">
+                  {item.hint}
+                </span>
+              </button>
+            );
+          })}
+          {filtered.length === 0 && (
+            <div className="py-6 text-center text-[13px] text-orbit-muted-2">
+              No matching commands or files
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function HelpModal({ onClose }: { onClose: () => void }) {
+  return (
+    <ModalShell
+      title="Orbit workspace help"
+      subtitle="Quick shortcuts and workspace tips."
+      onClose={onClose}
+    >
+      <div className="space-y-3 text-[13.5px] text-orbit-ink-secondary">
+        <div className="flex items-center justify-between rounded-xl bg-orbit-sidebar px-3.5 py-2.5">
+          <span>Open command palette</span>
+          <kbd className="rounded border border-orbit-border bg-orbit-surface px-2 py-0.5 text-xs font-medium text-orbit-ink">
+            ⌘ K
+          </kbd>
+        </div>
+        <div className="flex items-center justify-between rounded-xl bg-orbit-sidebar px-3.5 py-2.5">
+          <span>Run current task prompt</span>
+          <kbd className="rounded border border-orbit-border bg-orbit-surface px-2 py-0.5 text-xs font-medium text-orbit-ink">
+            ⌘ Enter
+          </kbd>
+        </div>
+        <p className="pt-1 text-[13px] leading-relaxed text-orbit-muted">
+          Orbit uses only the files in your Library and the Integrations you
+          explicitly connect. Configure confirmation reviews anytime under
+          Settings → Privacy & safety.
+        </p>
+      </div>
+      <div className="mt-5 flex justify-end">
+        <button
+          type="button"
+          onClick={onClose}
+          className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+        >
+          Got it
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
+export function ConfirmSendModal({
+  prompt,
+  sources,
+  mode,
+  useTaskHistory,
+  responseTone,
+  isSteer = false,
+  onCancel,
+  onConfirm,
+}: {
+  prompt: string;
+  sources: string[];
+  mode: string;
+  useTaskHistory: boolean;
+  responseTone: string;
+  isSteer?: boolean;
+  onCancel: () => void;
+  onConfirm: (editedPrompt: string) => void;
+}) {
+  const [draft, setDraft] = useState(prompt);
+
+  return (
+    <ModalShell
+      title={isSteer ? 'Confirm steering instruction' : 'Confirm message before sending'}
+      subtitle="Review your prompt and attached context before sending to the AI."
+      onClose={onCancel}
+    >
+      <div className="rounded-xl border border-orbit-lavender-border bg-orbit-lavender-soft p-3.5">
+        <div className="flex items-center gap-2 text-[12.5px] font-medium text-orbit-lavender-text">
+          <ShieldCheck className="h-4 w-4 text-orbit-lavender-accent" />
+          <span>Ask before sending messages is enabled in Privacy & safety</span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap gap-2 text-[11.5px] text-orbit-muted">
+          <span className="rounded-md bg-orbit-surface px-2 py-0.5 font-medium text-orbit-ink-secondary">
+            Mode: {mode}
+          </span>
+          <span className="rounded-md bg-orbit-surface px-2 py-0.5 font-medium text-orbit-ink-secondary">
+            Style: {responseTone}
+          </span>
+          <span className="rounded-md bg-orbit-surface px-2 py-0.5 font-medium text-orbit-ink-secondary">
+            Task history: {useTaskHistory ? 'Included' : 'Excluded'}
+          </span>
+        </div>
+      </div>
+
+      {sources.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {sources.map((src) => (
+            <span
+              key={src}
+              className="inline-flex items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface-soft px-2 py-0.5 text-[11.5px] font-medium text-orbit-ink-secondary"
+            >
+              <FileText className="h-3 w-3 text-orbit-teal" />
+              <span>@{src}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-4">
+        <label
+          htmlFor="confirm-send-prompt-input"
+          className="block text-[12.5px] font-medium text-orbit-ink-secondary"
+        >
+          Message to send
+        </label>
+        <textarea
+          id="confirm-send-prompt-input"
+          rows={4}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface p-3 text-[13.5px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
+        />
+      </div>
+
+      <div className="mt-5 flex items-center justify-end gap-2.5">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!draft.trim()}
+          onClick={() => onConfirm(draft.trim())}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover disabled:opacity-50"
+        >
+          <Send className="h-3.5 w-3.5" />
+          <span>Confirm & send</span>
+        </button>
+      </div>
+    </ModalShell>
+  );
+}

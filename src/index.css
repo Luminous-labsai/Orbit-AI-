@@ -1,0 +1,311 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --orbit-canvas: #fcfcfb;
+  --orbit-sidebar: #f7f5f2;
+  --orbit-surface: #ffffff;
+  --orbit-surface-soft: #faf9f7;
+  --orbit-subtle: #f5f3ef;
+  --orbit-pill-bg: #f3f2ee;
+  --orbit-hover: #eceae5;
+  --orbit-hover-soft: #efece7;
+  --orbit-segment-bg: #f2f0eb;
+
+  --orbit-lavender: #ede9f8;
+  --orbit-lavender-active: #eae4f7;
+  --orbit-lavender-soft: #f8f6fc;
+  --orbit-lavender-hover: #f2ecfe;
+  --orbit-lavender-pill: #e5dcf7;
+  --orbit-lavender-border: #ddd4f3;
+  --orbit-lavender-border-strong: #d5c9f0;
+  --orbit-lavender-text: #2e2348;
+  --orbit-lavender-ink: #1e1b2e;
+  --orbit-lavender-accent: #5b4b8a;
+  --orbit-purple: #7c3aed;
+
+  --orbit-teal: #0e7c7b;
+  --orbit-teal-strong: #0d6e6e;
+  --orbit-teal-strong-hover: #0a5959;
+  --orbit-teal-soft: #e6f4f1;
+  --orbit-teal-surface: #f2faf9;
+  --orbit-teal-border: #cbe7e4;
+  --orbit-teal-text-strong: #0b5b5a;
+
+  --orbit-slate-soft: #eef0f6;
+  --orbit-blue-soft: #f8faff;
+  --orbit-blue-soft-hover: #eff6ff;
+  --orbit-blue-border: #d8e2f3;
+  --orbit-blue-text: #1e3a8a;
+
+  --orbit-border: #e4e1da;
+  --orbit-border-soft: #eae7e2;
+  --orbit-border-subtle: #f0eeea;
+  --orbit-border-strong: #d2cec5;
+  --orbit-switch-off: #d6d3cd;
+
+  --orbit-ink: #111827;
+  --orbit-ink-secondary: #374151;
+  --orbit-ink-body: #1f2937;
+  --orbit-ink-nav: #2d2e32;
+  --orbit-muted: #5b6478;
+  --orbit-muted-2: #6b7280;
+  --orbit-faint: #8c8a85;
+  --orbit-subtle-ink: #9ca3af;
+
+  --orbit-cta-bg: #0b132b;
+  --orbit-cta-hover: #162244;
+  --orbit-cta-text: #ffffff;
+  --orbit-steer-bg: #5b4b8a;
+  --orbit-steer-hover: #493a73;
+  --orbit-danger: #dc2626;
+  --orbit-danger-soft: #fef2f2;
+  --orbit-danger-border: #fecaca;
+  --orbit-scrollbar: #d8d5ce;
+  --orbit-scrollbar-hover: #c2beb5;
+  --orbit-skeleton-base: #ece9e2;
+  --orbit-skeleton-highlight: #f7f5f1;
+}
+
+:root.dark {
+  color-scheme: dark;
+  --orbit-canvas: #0b0d12;
+  --orbit-sidebar: #111520;
+  --orbit-surface: #161b28;
+  --orbit-surface-soft: #1a2030;
+  --orbit-subtle: #1e2536;
+  --orbit-pill-bg: #22293b;
+  --orbit-hover: #262e42;
+  --orbit-hover-soft: #202738;
+  --orbit-segment-bg: #121622;
+
+  --orbit-lavender: #2b2248;
+  --orbit-lavender-active: #322754;
+  --orbit-lavender-soft: #1e1933;
+  --orbit-lavender-hover: #382c5c;
+  --orbit-lavender-pill: #362a5c;
+  --orbit-lavender-border: #4d3c82;
+  --orbit-lavender-border-strong: #614ca3;
+  --orbit-lavender-text: #ede9fe;
+  --orbit-lavender-ink: #f5f3ff;
+  --orbit-lavender-accent: #c4b5fd;
+  --orbit-purple: #a78bfa;
+
+  --orbit-teal: #2dd4bf;
+  --orbit-teal-strong: #0f766e;
+  --orbit-teal-strong-hover: #115e59;
+  --orbit-teal-soft: #0d2f33;
+  --orbit-teal-surface: #0c262b;
+  --orbit-teal-border: #1d5d63;
+  --orbit-teal-text-strong: #5eead4;
+
+  --orbit-slate-soft: #1e2536;
+  --orbit-blue-soft: #15223d;
+  --orbit-blue-soft-hover: #1c2d52;
+  --orbit-blue-border: #2a4378;
+  --orbit-blue-text: #93c5fd;
+
+  --orbit-border: #2b3346;
+  --orbit-border-soft: #242b3d;
+  --orbit-border-subtle: #1e2433;
+  --orbit-border-strong: #3d4861;
+  --orbit-switch-off: #3f485e;
+
+  --orbit-ink: #f8fafc;
+  --orbit-ink-secondary: #cbd5e1;
+  --orbit-ink-body: #e2e8f0;
+  --orbit-ink-nav: #cbd5e1;
+  --orbit-muted: #94a3b8;
+  --orbit-muted-2: #94a3b8;
+  --orbit-faint: #7b889e;
+  --orbit-subtle-ink: #8a97ad;
+
+  --orbit-cta-bg: #f1f5f9;
+  --orbit-cta-hover: #ffffff;
+  --orbit-cta-text: #0b0d12;
+  --orbit-steer-bg: #7c3aed;
+  --orbit-steer-hover: #6d28d9;
+  --orbit-danger: #f87171;
+  --orbit-danger-soft: #3b171b;
+  --orbit-danger-border: #7f1d1d;
+  --orbit-scrollbar: #2e374b;
+  --orbit-scrollbar-hover: #424e68;
+  --orbit-skeleton-base: #1f2637;
+  --orbit-skeleton-highlight: #2a3349;
+}
+
+@theme inline {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-orbit-canvas: var(--orbit-canvas);
+  --color-orbit-sidebar: var(--orbit-sidebar);
+  --color-orbit-surface: var(--orbit-surface);
+  --color-orbit-surface-soft: var(--orbit-surface-soft);
+  --color-orbit-subtle: var(--orbit-subtle);
+  --color-orbit-pill: var(--orbit-pill-bg);
+  --color-orbit-hover: var(--orbit-hover);
+  --color-orbit-hover-soft: var(--orbit-hover-soft);
+  --color-orbit-segment: var(--orbit-segment-bg);
+
+  --color-orbit-lavender: var(--orbit-lavender);
+  --color-orbit-lavender-active: var(--orbit-lavender-active);
+  --color-orbit-lavender-soft: var(--orbit-lavender-soft);
+  --color-orbit-lavender-hover: var(--orbit-lavender-hover);
+  --color-orbit-lavender-pill: var(--orbit-lavender-pill);
+  --color-orbit-lavender-border: var(--orbit-lavender-border);
+  --color-orbit-lavender-border-strong: var(--orbit-lavender-border-strong);
+  --color-orbit-lavender-text: var(--orbit-lavender-text);
+  --color-orbit-lavender-ink: var(--orbit-lavender-ink);
+  --color-orbit-lavender-accent: var(--orbit-lavender-accent);
+  --color-orbit-purple: var(--orbit-purple);
+
+  --color-orbit-teal: var(--orbit-teal);
+  --color-orbit-teal-strong: var(--orbit-teal-strong);
+  --color-orbit-teal-strong-hover: var(--orbit-teal-strong-hover);
+  --color-orbit-teal-soft: var(--orbit-teal-soft);
+  --color-orbit-teal-surface: var(--orbit-teal-surface);
+  --color-orbit-teal-border: var(--orbit-teal-border);
+  --color-orbit-teal-text-strong: var(--orbit-teal-text-strong);
+
+  --color-orbit-slate-soft: var(--orbit-slate-soft);
+  --color-orbit-blue-soft: var(--orbit-blue-soft);
+  --color-orbit-blue-soft-hover: var(--orbit-blue-soft-hover);
+  --color-orbit-blue-border: var(--orbit-blue-border);
+  --color-orbit-blue-text: var(--orbit-blue-text);
+
+  --color-orbit-border: var(--orbit-border);
+  --color-orbit-border-soft: var(--orbit-border-soft);
+  --color-orbit-border-subtle: var(--orbit-border-subtle);
+  --color-orbit-border-strong: var(--orbit-border-strong);
+  --color-orbit-switch-off: var(--orbit-switch-off);
+
+  --color-orbit-ink: var(--orbit-ink);
+  --color-orbit-ink-secondary: var(--orbit-ink-secondary);
+  --color-orbit-ink-body: var(--orbit-ink-body);
+  --color-orbit-ink-nav: var(--orbit-ink-nav);
+  --color-orbit-muted: var(--orbit-muted);
+  --color-orbit-muted-2: var(--orbit-muted-2);
+  --color-orbit-faint: var(--orbit-faint);
+  --color-orbit-subtle-ink: var(--orbit-subtle-ink);
+
+  --color-orbit-cta: var(--orbit-cta-bg);
+  --color-orbit-cta-hover: var(--orbit-cta-hover);
+  --color-orbit-cta-text: var(--orbit-cta-text);
+  --color-orbit-steer: var(--orbit-steer-bg);
+  --color-orbit-steer-hover: var(--orbit-steer-hover);
+  --color-orbit-danger: var(--orbit-danger);
+  --color-orbit-danger-soft: var(--orbit-danger-soft);
+  --color-orbit-danger-border: var(--orbit-danger-border);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: var(--orbit-canvas);
+    color: var(--orbit-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle refined scrollbars matching Orbit theme variables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--orbit-scrollbar);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--orbit-scrollbar-hover);
+}
+
+@keyframes orbit-typing-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0) scale(0.85);
+    opacity: 0.35;
+  }
+  30% {
+    transform: translateY(-4px) scale(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes orbit-caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0.15;
+  }
+}
+
+.orbit-typing-dot {
+  animation: orbit-typing-dot 1.15s ease-in-out infinite;
+}
+
+.orbit-typing-dot-2 {
+  animation: orbit-typing-dot 1.15s ease-in-out 0.18s infinite;
+}
+
+.orbit-typing-dot-3 {
+  animation: orbit-typing-dot 1.15s ease-in-out 0.36s infinite;
+}
+
+.orbit-typing-paused .orbit-typing-dot,
+.orbit-typing-paused .orbit-typing-dot-2,
+.orbit-typing-paused .orbit-typing-dot-3 {
+  animation-play-state: paused;
+  opacity: 0.5;
+}
+
+.orbit-stream-caret {
+  animation: orbit-caret-blink 0.85s ease-in-out infinite;
+}
+
+@keyframes orbit-skeleton-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.orbit-skeleton-shimmer {
+  background-color: var(--orbit-skeleton-base);
+  background-image: linear-gradient(
+    90deg,
+    var(--orbit-skeleton-base) 0%,
+    var(--orbit-skeleton-highlight) 50%,
+    var(--orbit-skeleton-base) 100%
+  );
+  background-size: 200% 100%;
+  animation: orbit-skeleton-sweep 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-skeleton-shimmer {
+    animation: none;
+    background-image: none;
+  }
+}

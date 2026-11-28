@@ -1,0 +1,304 @@
+import React, { useState } from 'react';
+import { Check, Copy } from 'lucide-react';
+import { parseMarkdownBlocks } from '../utils/agentEngine';
+
+interface MarkdownRendererProps {
+  content: string;
+  citations?: string[];
+  onClickCitation?: (source: string) => void;
+}
+
+function sanitizeSafeHttpUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function renderInlineMarkdown(
+  text: string,
+  citations: string[] = [],
+  onClickCitation?: (source: string) => void,
+  depth = 0
+): React.ReactNode[] {
+  const tokenRegex =
+    /(`[^`\n]+`|\[[^\]]+\]\([^)\s]+\)|\*\*\*[^\n]+?\*\*\*|\*\*[^\n]+?\*\*|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<![\w])_(?!\s)[^_\n]+?(?<!\s)_(?![\w])|\[\d+\])/g;
+  const parts = text.split(tokenRegex);
+
+  return parts.map((part, idx) => {
+    if (!part) return null;
+
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded-md bg-orbit-pill px-1.5 py-0.5 font-mono text-[12.5px] text-orbit-lavender-text"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+
+    const linkMatch = part.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
+    if (linkMatch) {
+      const [, label, rawUrl] = linkMatch;
+      const safeUrl = sanitizeSafeHttpUrl(rawUrl);
+      if (safeUrl) {
+        return (
+          <a
+            key={idx}
+            href={safeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-orbit-teal underline decoration-orbit-teal/40 underline-offset-2 transition-colors hover:text-orbit-teal-strong"
+          >
+            {label}
+          </a>
+        );
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    }
+
+    if (part.startsWith('***') && part.endsWith('***') && part.length > 6) {
+      const inner = part.slice(3, -3);
+      return (
+        <strong key={idx} className="font-semibold italic text-orbit-ink">
+          {depth < 3
+            ? renderInlineMarkdown(inner, citations, onClickCitation, depth + 1)
+            : inner}
+        </strong>
+      );
+    }
+
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      const inner = part.slice(2, -2);
+      return (
+        <strong key={idx} className="font-semibold text-orbit-ink">
+          {depth < 3
+            ? renderInlineMarkdown(inner, citations, onClickCitation, depth + 1)
+            : inner}
+        </strong>
+      );
+    }
+
+    if (
+      ((part.startsWith('*') && part.endsWith('*')) ||
+        (part.startsWith('_') && part.endsWith('_'))) &&
+      part.length > 2
+    ) {
+      const inner = part.slice(1, -1);
+      return (
+        <em key={idx} className="italic text-orbit-ink-secondary">
+          {depth < 3
+            ? renderInlineMarkdown(inner, citations, onClickCitation, depth + 1)
+            : inner}
+        </em>
+      );
+    }
+
+    if (/^\[\d+\]$/.test(part)) {
+      const num = Number(part.slice(1, -1));
+      const source = citations[num - 1];
+      const mdLink = source?.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (mdLink) {
+        return (
+          <a
+            key={idx}
+            href={mdLink[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={mdLink[1]}
+            className="mx-0.5 inline-flex items-center rounded bg-orbit-lavender px-1.5 py-0.5 text-[11px] font-semibold text-orbit-lavender-text transition-colors hover:bg-orbit-lavender-pill"
+          >
+            {num}
+          </a>
+        );
+      }
+      return (
+        <button
+          key={idx}
+          type="button"
+          onClick={() => source && onClickCitation?.(source)}
+          title={source ? `Open source: ${source}` : undefined}
+          className="mx-0.5 inline-flex cursor-pointer items-center rounded bg-orbit-lavender px-1.5 py-0.5 text-[11px] font-semibold text-orbit-lavender-text transition-colors hover:bg-orbit-lavender-pill"
+        >
+          {num}
+        </button>
+      );
+    }
+
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function CodeBlock({ language, code }: { language: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      // ignore clipboard errors in headless environments
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="my-3 overflow-hidden rounded-xl border border-orbit-border bg-orbit-surface-soft">
+      <div className="flex items-center justify-between border-b border-orbit-border-soft px-3.5 py-2">
+        <span className="font-mono text-[11.5px] font-medium text-orbit-muted">
+          {language}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium text-orbit-ink-secondary hover:bg-orbit-hover"
+        >
+          {copied ? (
+            <Check className="h-3 w-3 text-orbit-teal" />
+          ) : (
+            <Copy className="h-3 w-3" />
+          )}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-3.5 font-mono text-[12.5px] leading-relaxed text-orbit-ink">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+export function MarkdownRenderer({
+  content,
+  citations = [],
+  onClickCitation,
+}: MarkdownRendererProps) {
+  const blocks = parseMarkdownBlocks(content);
+
+  return (
+    <div className="space-y-3 text-[14px] leading-relaxed text-orbit-ink-body">
+      {blocks.map((block, index) => {
+        if (block.type === 'hr') {
+          return <hr key={index} className="my-3 border-t border-orbit-border-soft" />;
+        }
+
+        if (block.type === 'heading') {
+          if (block.level === 2) {
+            return (
+              <h2
+                key={index}
+                className="pt-1 text-[16px] font-semibold text-orbit-ink"
+              >
+                {renderInlineMarkdown(block.text || '', citations, onClickCitation)}
+              </h2>
+            );
+          }
+          return (
+            <h3
+              key={index}
+              className="pt-1 text-[14.5px] font-semibold text-orbit-ink"
+            >
+              {renderInlineMarkdown(block.text || '', citations, onClickCitation)}
+            </h3>
+          );
+        }
+
+        if (block.type === 'blockquote') {
+          return (
+            <blockquote
+              key={index}
+              className="border-l-2 border-orbit-teal/50 pl-3.5 text-[13.5px] italic text-orbit-ink-secondary"
+            >
+              {renderInlineMarkdown(block.text || '', citations, onClickCitation)}
+            </blockquote>
+          );
+        }
+
+        if (block.type === 'code') {
+          return (
+            <CodeBlock
+              key={index}
+              language={block.language || 'text'}
+              code={block.text || ''}
+            />
+          );
+        }
+
+        if (block.type === 'table' && block.headers && block.rows) {
+          return (
+            <div
+              key={index}
+              className="my-2 overflow-x-auto rounded-xl border border-orbit-border bg-orbit-surface"
+            >
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead className="bg-orbit-surface-soft text-orbit-ink-secondary">
+                  <tr>
+                    {block.headers.map((h, i) => (
+                      <th
+                        key={i}
+                        className="border-b border-orbit-border-soft px-3.5 py-2.5 font-semibold"
+                      >
+                        {renderInlineMarkdown(h, citations, onClickCitation)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-orbit-border-subtle">
+                  {block.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-orbit-surface-soft/60">
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="px-3.5 py-2.5 text-orbit-ink-body">
+                          {renderInlineMarkdown(cell, citations, onClickCitation)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        if (block.type === 'list' && block.items) {
+          return (
+            <ul key={index} className="space-y-1.5 pl-1">
+              {block.items.map((item, idx) => (
+                <li key={idx} className="flex items-start gap-2.5">
+                  <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-orbit-teal" />
+                  <span>
+                    {renderInlineMarkdown(item, citations, onClickCitation)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        if (block.type === 'ordered-list' && block.items) {
+          return (
+            <ol key={index} className="list-decimal space-y-1.5 pl-5 text-orbit-ink-body">
+              {block.items.map((item, idx) => (
+                <li key={idx} className="pl-1">
+                  {renderInlineMarkdown(item, citations, onClickCitation)}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+
+        return (
+          <p key={index}>
+            {renderInlineMarkdown(block.text || '', citations, onClickCitation)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
