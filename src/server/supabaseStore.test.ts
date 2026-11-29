@@ -9,13 +9,17 @@ import {
 test('getSupabaseConfigStatus and getSupabasePublicConfig reflect env presence without leaking service key', () => {
   const prevUrl = process.env.SUPABASE_URL;
   const prevAnon = process.env.SUPABASE_ANON_KEY;
+  const prevPub = process.env.SUPABASE_PUBLISHABLE_KEY;
   const prevService = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevSecret = process.env.SUPABASE_SECRET_KEY;
   const prevDb = process.env.SUPABASE_DB_URL;
 
   try {
     delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_PUBLISHABLE_KEY;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
     delete process.env.SUPABASE_DB_URL;
 
     const emptyStatus = getSupabaseConfigStatus();
@@ -28,7 +32,24 @@ test('getSupabaseConfigStatus and getSupabasePublicConfig reflect env presence w
     assert.equal(emptyPublic.url, null);
     assert.equal(emptyPublic.anonKey, null);
 
+    // Modern SUPABASE_PUBLISHABLE_KEY + SUPABASE_SECRET_KEY aliases
     process.env.SUPABASE_URL = 'https://example.supabase.co';
+    process.env.SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_example_public';
+    process.env.SUPABASE_SECRET_KEY = 'sb_secret_never_exposed';
+
+    const aliasStatus = getSupabaseConfigStatus();
+    assert.equal(aliasStatus.configured, true);
+    assert.equal(aliasStatus.authEnabled, true);
+    assert.equal(aliasStatus.mode, 'supabase');
+
+    const aliasPublic = getSupabasePublicConfig();
+    assert.equal(aliasPublic.configured, true);
+    assert.equal(aliasPublic.anonKey, 'sb_publishable_example_public');
+    assert.equal('serviceRoleKey' in aliasPublic, false);
+
+    // Legacy SUPABASE_ANON_KEY + SUPABASE_SERVICE_ROLE_KEY
+    delete process.env.SUPABASE_PUBLISHABLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
     process.env.SUPABASE_ANON_KEY = 'anon-key-example';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-secret-never-public';
     process.env.SUPABASE_DB_URL = 'postgresql://postgres:pw@db.example.supabase.co:5432/postgres';
@@ -49,8 +70,12 @@ test('getSupabaseConfigStatus and getSupabasePublicConfig reflect env presence w
     else delete process.env.SUPABASE_URL;
     if (prevAnon !== undefined) process.env.SUPABASE_ANON_KEY = prevAnon;
     else delete process.env.SUPABASE_ANON_KEY;
+    if (prevPub !== undefined) process.env.SUPABASE_PUBLISHABLE_KEY = prevPub;
+    else delete process.env.SUPABASE_PUBLISHABLE_KEY;
     if (prevService !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevService;
     else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (prevSecret !== undefined) process.env.SUPABASE_SECRET_KEY = prevSecret;
+    else delete process.env.SUPABASE_SECRET_KEY;
     if (prevDb !== undefined) process.env.SUPABASE_DB_URL = prevDb;
     else delete process.env.SUPABASE_DB_URL;
   }

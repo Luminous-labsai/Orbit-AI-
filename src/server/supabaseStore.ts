@@ -109,8 +109,16 @@ const SCHEMA_STATEMENTS = [
 
 export function readSupabaseEnv() {
   const url = (process.env.SUPABASE_URL ?? '').trim();
-  const anonKey = (process.env.SUPABASE_ANON_KEY ?? '').trim();
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
+  const anonKey = (
+    process.env.SUPABASE_ANON_KEY ??
+    process.env.SUPABASE_PUBLISHABLE_KEY ??
+    ''
+  ).trim();
+  const serviceRoleKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ??
+    process.env.SUPABASE_SECRET_KEY ??
+    ''
+  ).trim();
   const dbUrl = (process.env.SUPABASE_DB_URL ?? '').trim();
   return { url, anonKey, serviceRoleKey, dbUrl };
 }
@@ -185,6 +193,25 @@ export async function ensureSupabaseSchema(): Promise<boolean> {
     })();
   }
   return schemaInitPromise;
+}
+
+export async function probeSupabaseSchemaReady(): Promise<boolean> {
+  if (schemaInitialized) return true;
+  const client = getSupabaseAdminClient();
+  if (!client) return false;
+  try {
+    const [tasksProbe, filesProbe] = await Promise.all([
+      client.from('orbit_tasks').select('id').limit(1),
+      client.from('orbit_library_files').select('id, mime_type, content, base64_data').limit(1),
+    ]);
+    if (!tasksProbe.error && !filesProbe.error) {
+      schemaInitialized = true;
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export async function verifySupabaseUser(

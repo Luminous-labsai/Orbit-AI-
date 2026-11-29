@@ -514,6 +514,15 @@ export function SettingsView({
                   </div>
                 ) : (
                   <form onSubmit={handleAuthSubmit} className="mt-5 space-y-4">
+                    {!supabaseStatus?.schemaReady && (
+                      <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-amber-800 dark:text-amber-300">
+                        Supabase tables are not initialized yet. Run{' '}
+                        <code className="rounded bg-orbit-surface px-1 py-0.5 text-[11.5px]">supabase/schema.sql</code>{' '}
+                        once in your Supabase SQL Editor (or add{' '}
+                        <code className="rounded bg-orbit-surface px-1 py-0.5 text-[11.5px]">SUPABASE_DB_URL</code>{' '}
+                        to auto-create tables on startup).
+                      </div>
+                    )}
                     <div className="inline-flex rounded-xl border border-orbit-border bg-orbit-surface-soft p-1">
                       <button
                         type="button"
@@ -612,13 +621,16 @@ export function SettingsView({
                     No terminal commands required to activate Supabase persistence
                   </p>
                   <p className="leading-relaxed text-orbit-muted">
-                    Set your Supabase project environment variables on the server (<code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">.env</code> or deployment environment configuration):{' '}
+                    Configure these secrets in AI Studio Settings → Secrets (or server environment):{' '}
                     <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_URL</code>,{' '}
-                    <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_ANON_KEY</code>, and{' '}
-                    <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_SERVICE_ROLE_KEY</code>.
+                    <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_PUBLISHABLE_KEY</code>{' '}
+                    (or <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_ANON_KEY</code>), and{' '}
+                    <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_SECRET_KEY</code>{' '}
+                    (or <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_SERVICE_ROLE_KEY</code>).
                     Add optional{' '}
-                    <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_DB_URL</code> so
-                    Orbit automatically initializes all database tables on startup.
+                    <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">SUPABASE_DB_URL</code> (or run{' '}
+                    <code className="rounded bg-orbit-surface px-1.5 py-0.5 text-[12px]">supabase/schema.sql</code> in the Supabase SQL Editor) so
+                    Orbit initializes all database tables.
                   </p>
                 </div>
               )}

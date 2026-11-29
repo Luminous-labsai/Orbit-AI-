@@ -33,6 +33,7 @@ import {
   getSupabaseConfigStatus,
   getSupabasePublicConfig,
   loadWorkspaceStateForUser,
+  probeSupabaseSchemaReady,
   sanitizeWorkspacePayload,
   saveWorkspaceStateForUser,
   verifySupabaseUser,
@@ -449,6 +450,10 @@ async function startServer() {
       await ensureSupabaseSchema().catch(() => false);
       return res.json(getSupabaseConfigStatus());
     }
+    if (status.configured && !status.schemaReady) {
+      await probeSupabaseSchemaReady().catch(() => false);
+      return res.json(getSupabaseConfigStatus());
+    }
     return res.json(status);
   });
 
@@ -461,7 +466,8 @@ async function startServer() {
     if (!status.configured) {
       return res.status(503).json({
         configured: false,
-        error: 'Supabase is not configured on the server (missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY).',
+        error:
+          'Supabase is not configured on the server (missing SUPABASE_URL or SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY).',
       });
     }
 
