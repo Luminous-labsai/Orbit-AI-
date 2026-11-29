@@ -9,9 +9,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  ActiveWorkspaceTask,
   AutomationRule,
-  ProfileSettings,
+  AutomationRunLogEntry,
   ScheduleItem,
 } from '../../types/orbit';
 import { TealSwitch } from '../OrbitIcons';
@@ -19,6 +18,7 @@ import { TealSwitch } from '../OrbitIcons';
 interface AutomationsViewProps {
   schedules: ScheduleItem[];
   automations: AutomationRule[];
+  runHistory?: AutomationRunLogEntry[];
   onToggleSchedule: (id: string) => void;
   onRunScheduleNow: (item: ScheduleItem) => void;
   onDeleteSchedule: (id: string) => void;
@@ -27,18 +27,12 @@ interface AutomationsViewProps {
   onDeleteAutomation: (id: string) => void;
   onOpenCreateSchedule: () => void;
   onOpenAddAutomation: () => void;
-  activeTask: ActiveWorkspaceTask;
-  profile: ProfileSettings;
-  isRunning?: boolean;
-  isPaused?: boolean;
-  onTogglePause?: () => void;
-  onStopRun?: () => void;
-  onReviewBeforeSending: () => void;
 }
 
 export function AutomationsView({
   schedules,
   automations,
+  runHistory = [],
   onToggleSchedule,
   onRunScheduleNow,
   onDeleteSchedule,
@@ -47,15 +41,15 @@ export function AutomationsView({
   onDeleteAutomation,
   onOpenCreateSchedule,
   onOpenAddAutomation,
-  activeTask,
-  profile,
-  isRunning = false,
-  isPaused = false,
-  onTogglePause,
-  onStopRun,
-  onReviewBeforeSending,
 }: AutomationsViewProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+
+  const cleanSummaryText = (text: string) =>
+    text
+      .replace(/\*\*(.*?)\*\*/g, '$1')
+      .replace(/^\s*[-*#]+\s+/gm, '')
+      .replace(/\s*\n+\s*/g, ' ')
+      .trim();
 
   const renderScheduleIcon = (iconType: ScheduleItem['iconType']) => {
     if (iconType === 'doc') {
@@ -175,6 +169,11 @@ export function AutomationsView({
                       Last run: {item.lastRunAt}
                     </div>
                   )}
+                  {item.lastSummary && (
+                    <p className="mt-1.5 line-clamp-2 text-[11.5px] leading-relaxed text-orbit-ink-body">
+                      {cleanSummaryText(item.lastSummary)}
+                    </p>
+                  )}
                   <div className="mt-2.5 flex items-center justify-between gap-2">
                     <span className="inline-block rounded-full bg-orbit-pill px-2.5 py-0.5 text-[11.5px] font-medium text-orbit-ink-secondary tabular-nums">
                       {item.nextRun}
@@ -224,10 +223,19 @@ export function AutomationsView({
                   key={rule.id}
                   className="group flex flex-col items-start justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-orbit-surface-soft/70 sm:flex-row sm:items-center sm:gap-4 sm:px-5 sm:py-4"
                 >
-                  <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-orbit-ink sm:gap-2.5 sm:text-[14px]">
-                    <span className="font-medium">{rule.trigger}</span>
-                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2" />
-                    <span className="text-orbit-ink-body">{rule.action}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-orbit-ink sm:gap-2.5 sm:text-[14px]">
+                      <span className="font-medium">{rule.trigger}</span>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2" />
+                      <span className="text-orbit-ink-body">{rule.action}</span>
+                    </div>
+                    {(rule.lastRunAt || rule.lastSummary) && (
+                      <div className="mt-1 text-[11.5px] text-orbit-muted-2">
+                        {rule.lastRunAt ? `Last ran ${rule.lastRunAt}` : ''}
+                        {rule.lastRunAt && rule.lastSummary ? ' · ' : ''}
+                        {rule.lastSummary ? cleanSummaryText(rule.lastSummary).slice(0, 140) : ''}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex w-full shrink-0 items-center justify-end gap-2.5 sm:w-auto sm:gap-3">
@@ -262,6 +270,50 @@ export function AutomationsView({
               ))}
             </div>
           </section>
+
+          {runHistory.length > 0 && (
+            <section aria-labelledby="recent-background-runs-heading" className="mt-8">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h2
+                    id="recent-background-runs-heading"
+                    className="text-[15.5px] font-semibold text-orbit-ink"
+                  >
+                    Recent background & event runs
+                  </h2>
+                  <p className="mt-0.5 text-[13px] text-orbit-muted">
+                    Automatic outputs from due schedules and workspace triggers
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-3 divide-y divide-orbit-border-subtle rounded-2xl border border-orbit-border bg-orbit-surface shadow-2xs">
+                {runHistory.slice(0, 8).map((entry) => (
+                  <div key={entry.id} className="px-4 py-3 sm:px-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="rounded-md bg-orbit-pill px-2 py-0.5 text-[11px] font-medium text-orbit-ink-secondary">
+                          {entry.kind === 'schedule' ? 'Schedule' : 'Automation'}
+                        </span>
+                        <span className="truncate text-[13px] font-semibold text-orbit-ink">
+                          {entry.title}
+                        </span>
+                        <span className="text-[12px] text-orbit-muted">
+                          ({entry.triggerOrCadence})
+                        </span>
+                      </div>
+                      <span className="text-[11.5px] text-orbit-muted-2 tabular-nums">
+                        {entry.executedAtLabel}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[12.5px] leading-relaxed text-orbit-ink-body">
+                      {cleanSummaryText(entry.summary)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </div>

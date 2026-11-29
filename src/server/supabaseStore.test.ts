@@ -4,7 +4,7 @@ import {
   getSupabaseConfigStatus,
   getSupabasePublicConfig,
   sanitizeWorkspacePayload,
-} from './supabaseStore';
+} from './supabaseStore.ts';
 
 test('getSupabaseConfigStatus and getSupabasePublicConfig reflect env presence without leaking service key', () => {
   const prevUrl = process.env.SUPABASE_URL;
@@ -65,11 +65,11 @@ test('sanitizeWorkspacePayload validates input types and caps array sizes', () =
   const clean = sanitizeWorkspacePayload({
     recentTasks: oversizedTasks,
     schedules: 'not-an-array',
-    settings: { privacy: { askBeforeSending: true } },
+    settings: { privacy: { confirmExternalActions: true } },
   });
 
   assert.ok(clean);
   assert.equal(clean.recentTasks.length, 100);
   assert.deepEqual(clean.schedules, []);
-  assert.deepEqual(clean.settings.privacy, { askBeforeSending: true });
+  assert.deepEqual(clean.settings.privacy, { confirmExternalActions: true });
 });

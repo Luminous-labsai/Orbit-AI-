@@ -79,9 +79,15 @@ const SCHEMA_STATEMENTS = [
     location text not null default 'In workspace',
     size_label text not null default '0 KB',
     summary text,
+    mime_type text,
+    content text,
+    base64_data text,
     updated_at timestamptz not null default now(),
     primary key (user_id, id)
   );`,
+  `alter table public.orbit_library_files add column if not exists mime_type text;`,
+  `alter table public.orbit_library_files add column if not exists content text;`,
+  `alter table public.orbit_library_files add column if not exists base64_data text;`,
   `create table if not exists public.orbit_integrations (
     id text not null,
     user_id text not null,
@@ -299,6 +305,9 @@ export async function loadWorkspaceStateForUser(
     location: row.location,
     sizeLabel: row.size_label,
     summary: row.summary ?? undefined,
+    mimeType: row.mime_type ?? undefined,
+    content: row.content ?? undefined,
+    base64Data: row.base64_data ?? undefined,
   }));
 
   const integrations = (intRes.data ?? []).map((row) => ({
@@ -397,6 +406,9 @@ export async function saveWorkspaceStateForUser(
       location: String(f.location ?? 'In workspace').slice(0, 80),
       size_label: String(f.sizeLabel ?? '0 KB').slice(0, 40),
       summary: typeof f.summary === 'string' ? f.summary.slice(0, 2000) : null,
+      mime_type: typeof f.mimeType === 'string' ? f.mimeType.slice(0, 120) : null,
+      content: typeof f.content === 'string' ? f.content.slice(0, 200_000) : null,
+      base64_data: typeof f.base64Data === 'string' ? f.base64Data.slice(0, 4_000_000) : null,
       updated_at: new Date().toISOString(),
     }));
 

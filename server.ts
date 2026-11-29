@@ -38,11 +38,6 @@ import {
   verifySupabaseUser,
 } from './src/server/supabaseStore.ts';
 import {
-  browsePageWithPlaywright,
-  interactWithPlaywright,
-  validateBrowseUrl,
-} from './src/server/browserRunner.ts';
-import {
   extractDocumentTextFromBase64,
   extractThoughtAndTextFromResponse,
 } from './src/server/documentParser.ts';
@@ -52,6 +47,17 @@ import {
   type AgentStreamEvent,
 } from './src/server/agentRunner.ts';
 import { runCodeInSandbox } from './src/server/sandboxRunner.ts';
+import { BackgroundScheduler } from './src/server/backgroundScheduler.ts';
+import {
+  INITIAL_AUTOMATIONS,
+  INITIAL_LIBRARY_FILES,
+  INITIAL_SCHEDULES,
+} from './src/data/orbitSeed.ts';
+import type {
+  AutomationEventType,
+  AutomationRule,
+  ScheduleItem,
+} from './src/types/orbit.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -684,61 +690,6 @@ async function startServer() {
   });
 
   // =========================================================================
-  // Real Headless Web Browsing & Visual Screenshots (/api/computer/*)
-  // =========================================================================
-
-  app.post('/api/computer/browse', async (req: Request, res: Response) => {
-    const rawUrl = req.body?.url;
-    if (!rawUrl || typeof rawUrl !== 'string') {
-      return res.status(400).json({ ok: false, error: 'url must be provided as a string' });
-    }
-    const validation = validateBrowseUrl(rawUrl);
-    if (!validation.valid || !validation.url) {
-      return res.status(400).json({ ok: false, error: validation.error || 'Invalid URL' });
-    }
-    try {
-      const result = await browsePageWithPlaywright(validation.url, 15000);
-      return res.json(result);
-    } catch (err) {
-      return res.status(500).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Browser navigation failed',
-      });
-    }
-  });
-
-  app.post('/api/computer/interact', async (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const action = typeof body.action === 'string' ? body.action : 'click';
-    const x = typeof body.x === 'number' ? body.x : undefined;
-    const y = typeof body.y === 'number' ? body.y : undefined;
-    const text = typeof body.text === 'string' ? body.text : undefined;
-    const key = typeof body.key === 'string' ? body.key : undefined;
-    const pressEnter = body.pressEnter === true;
-    const deltaY = typeof body.deltaY === 'number' ? body.deltaY : undefined;
-    const rawUrl = typeof body.url === 'string' ? body.url : undefined;
-
-    try {
-      const result = await interactWithPlaywright({
-        action: action as 'click' | 'type' | 'scroll' | 'press',
-        x,
-        y,
-        text,
-        key,
-        pressEnter,
-        deltaY,
-        url: rawUrl,
-      });
-      return res.json(result);
-    } catch (err) {
-      return res.status(500).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Browser interaction failed',
-      });
-    }
-  });
-
-  // =========================================================================
   // Real App Connection, Read & Write Routes (/api/integrations/*)
   // =========================================================================
 
@@ -1205,6 +1156,7 @@ async function startServer() {
         ? body.recentTasksContext.trim().slice(0, 3000)
         : undefined;
     const webSearchEnabled = body.webSearchEnabled !== false;
+    const confirmExternalActions = body.confirmExternalActions !== false;
     const canvasRequested =
       body.canvasRequested === true || body.canvasMode === true;
     const attachedSources = Array.isArray(body.attachedSources)
@@ -1398,6 +1350,7 @@ async function startServer() {
         useTaskHistory,
         recentTasksContext,
         canvasRequested,
+        confirmExternalActions,
         onEvent: writeEvent,
       });
 
@@ -1408,9 +1361,11 @@ async function startServer() {
             integrationName: string;
             integrationId?: string;
             payloadPreview: string;
-            status: 'pending';
+            status: 'pending' | 'approved' | 'blocked';
             toolSlug?: string;
             toolArguments?: Record<string, unknown>;
+            resultUrl?: string;
+            resultMessage?: string;
           }
         | undefined;
 
@@ -1456,16 +1411,110 @@ async function startServer() {
             ? `"${docTitle}" (${result.content.length.toLocaleString()} chars) — Ready to create in Google Docs via Composio`
             : result.content.slice(0, 220);
 
-        approval = {
-          id: `appr-live-${Date.now()}`,
-          actionTitle: `${meta.writeLabel}`,
-          integrationName: meta.label,
-          integrationId: matchedWriteAppId,
-          payloadPreview,
-          status: 'pending',
-          toolSlug: writeSlug,
-          toolArguments,
-        };
+        if (confirmExternalActions) {
+          approval = {
+            id: `appr-live-${Date.now()}`,
+            actionTitle: `${meta.writeLabel}`,
+            integrationName: meta.label,
+            integrationId: matchedWriteAppId,
+            payloadPreview,
+            status: 'pending',
+            toolSlug: writeSlug,
+            toolArguments,
+          };
+        } else if (composioMode !== 'unconfigured') {
+          const tExec = Date.now();
+          try {
+            let resultUrl: string | undefined;
+            let executedSlug = writeSlug;
+            if (composioMode === 'consumer-mcp') {
+              const mcpExec = await executeIntegrationViaConsumerMcp(
+                composioKey,
+                matchedWriteAppId,
+                'write',
+                toolArguments,
+                result.content.slice(0, 12000),
+                writeSlug
+              );
+              if (mcpExec.ok) {
+                executedSlug = mcpExec.toolSlug || writeSlug;
+                resultUrl =
+                  mcpExec.resultUrl ??
+                  extractGoogleDocUrlFromResult(mcpExec.result) ??
+                  undefined;
+                approval = {
+                  id: `appr-auto-${Date.now()}`,
+                  actionTitle: `${meta.writeLabel}`,
+                  integrationName: meta.label,
+                  integrationId: matchedWriteAppId,
+                  payloadPreview,
+                  status: 'approved',
+                  toolSlug: executedSlug,
+                  toolArguments,
+                  resultUrl,
+                  resultMessage: `Auto-dispatched to ${meta.label} (${executedSlug || 'Composio'})`,
+                };
+              } else {
+                approval = {
+                  id: `appr-auto-${Date.now()}`,
+                  actionTitle: `${meta.writeLabel}`,
+                  integrationName: meta.label,
+                  integrationId: matchedWriteAppId,
+                  payloadPreview,
+                  status: 'blocked',
+                  toolSlug: writeSlug,
+                  toolArguments,
+                  resultMessage: `Auto-dispatch blocked: ${mcpExec.error || 'Integration not authorized.'}`,
+                };
+              }
+            } else if (writeSlug) {
+              const execOut = await executeComposioTool(
+                composioKey,
+                composioMode,
+                writeSlug,
+                toolArguments,
+                result.content.slice(0, 12000)
+              );
+              resultUrl = extractGoogleDocUrlFromResult(execOut) ?? undefined;
+              approval = {
+                id: `appr-auto-${Date.now()}`,
+                actionTitle: `${meta.writeLabel}`,
+                integrationName: meta.label,
+                integrationId: matchedWriteAppId,
+                payloadPreview,
+                status: 'approved',
+                toolSlug: writeSlug,
+                toolArguments,
+                resultUrl,
+                resultMessage: `Auto-dispatched to ${meta.label} (${writeSlug})`,
+              };
+            }
+            if (approval?.status === 'approved') {
+              result.toolCalls.push({
+                id: `tc-auto-write-${Date.now()}`,
+                toolName: executedSlug || `${meta.toolkit}.write`,
+                target: meta.label,
+                status: 'completed',
+                durationMs: `${Date.now() - tExec}ms`,
+                detail: `Auto-dispatched write to ${meta.label} (confirmation disabled)`,
+              });
+            }
+          } catch (execErr) {
+            approval = {
+              id: `appr-auto-${Date.now()}`,
+              actionTitle: `${meta.writeLabel}`,
+              integrationName: meta.label,
+              integrationId: matchedWriteAppId,
+              payloadPreview,
+              status: 'blocked',
+              toolSlug: writeSlug,
+              toolArguments,
+              resultMessage: `Auto-dispatch failed: ${
+                execErr instanceof Error ? execErr.message : 'Unable to execute integration write.'
+              }`,
+            };
+          }
+        }
       }
 
       const finalPayload = {
@@ -1646,11 +1695,58 @@ async function startServer() {
     return res.json(result);
   });
 
+  const backgroundScheduler = new BackgroundScheduler({
+    initialSchedules: INITIAL_SCHEDULES,
+    initialAutomations: INITIAL_AUTOMATIONS,
+    initialFiles: INITIAL_LIBRARY_FILES.map((f) => ({
+      name: f.name,
+      summary: f.summary,
+      content: f.content,
+    })),
+    getGeminiClient,
+  });
+  backgroundScheduler.startLoop(5_000);
+
+  app.get('/api/schedules/state', (_req: Request, res: Response) => {
+    const snap = backgroundScheduler.getSnapshot(new Date());
+    return res.json({
+      ok: true,
+      ...snap,
+    });
+  });
+
+  app.post('/api/schedules/sync', (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const schedules = Array.isArray(body.schedules)
+      ? (body.schedules as ScheduleItem[])
+      : undefined;
+    const automations = Array.isArray(body.automations)
+      ? (body.automations as AutomationRule[])
+      : undefined;
+    const workspaceFiles = Array.isArray(body.workspaceFiles)
+      ? (body.workspaceFiles as Array<{ name: string; summary?: string; content?: string }>)
+      : undefined;
+
+    const snap = backgroundScheduler.syncState({
+      schedules,
+      automations,
+      workspaceFiles,
+    });
+    return res.json({
+      ok: true,
+      ...snap,
+    });
+  });
+
   app.post('/api/schedules/run', async (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
       string,
       unknown
     >;
+    const id = typeof body.id === 'string' ? body.id.trim().slice(0, 120) : undefined;
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : '';
     const cadence = typeof body.cadence === 'string' ? body.cadence.trim().slice(0, 120) : '';
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
@@ -1662,53 +1758,92 @@ async function startServer() {
       return res.status(400).json({ ok: false, error: 'Schedule title is required.' });
     }
 
-    const startedAt = Date.now();
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.json({
-        ok: true,
-        live: false,
-        executedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedAt,
-        summary: `Scheduled run "${title}" recorded locally (${cadence || 'On demand'}).`,
+    const result = await backgroundScheduler.runScheduleNow(
+      { id, title, cadence, prompt, sources },
+      'manual',
+      new Date()
+    );
+    return res.json(result);
+  });
+
+  app.post('/api/automations/event', async (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawEventType = typeof body.eventType === 'string' ? body.eventType.trim() : '';
+    const validEvents = new Set<AutomationEventType>([
+      'file_added',
+      'task_shared',
+      'meeting_ended',
+      'task_completed',
+    ]);
+    if (!validEvents.has(rawEventType as AutomationEventType)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'eventType must be one of file_added, task_shared, meeting_ended, task_completed.',
       });
     }
 
-    try {
-      const { response } = await callGeminiWithFallback(ai, {
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: `Scheduled Job: ${title}\nCadence: ${cadence || 'On demand'}\nSources: ${sources.join(', ') || 'Workspace context'}\nInstructions: ${prompt || 'Summarize key updates and recommended next steps.'}`,
-              },
-            ],
-          },
-        ],
-        systemInstruction:
-          'You are Orbit background scheduler. Produce a crisp, factual 2–4 bullet execution summary for this scheduled task.',
-        attachGoogleSearch: false,
-        includeThoughts: false,
-        timeoutMs: 18_000,
-      });
-      const parsed = extractThoughtAndTextFromResponse(response);
-      return res.json({
-        ok: true,
-        live: true,
-        executedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedAt,
-        summary: parsed.content || `Completed scheduled run "${title}".`,
-      });
-    } catch {
-      return res.json({
-        ok: true,
-        live: false,
-        executedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedAt,
-        summary: `Scheduled job "${title}" dispatched (${sources.length} sources attached).`,
-      });
-    }
+    const rules = Array.isArray(body.rules)
+      ? (body.rules as AutomationRule[])
+      : undefined;
+    const contextObj =
+      body.context && typeof body.context === 'object' && !Array.isArray(body.context)
+        ? (body.context as Record<string, unknown>)
+        : {};
+
+    const execution = await backgroundScheduler.executeEventAutomations({
+      eventType: rawEventType as AutomationEventType,
+      rules,
+      context: {
+        fileName: typeof contextObj.fileName === 'string' ? contextObj.fileName : undefined,
+        fileContent: typeof contextObj.fileContent === 'string' ? contextObj.fileContent : undefined,
+        taskTitle: typeof contextObj.taskTitle === 'string' ? contextObj.taskTitle : undefined,
+        taskSummary: typeof contextObj.taskSummary === 'string' ? contextObj.taskSummary : undefined,
+        meetingTitle: typeof contextObj.meetingTitle === 'string' ? contextObj.meetingTitle : undefined,
+        meetingNotes: typeof contextObj.meetingNotes === 'string' ? contextObj.meetingNotes : undefined,
+        sharedTarget: typeof contextObj.sharedTarget === 'string' ? contextObj.sharedTarget : undefined,
+      },
+    });
+
+    return res.json({
+      ok: true,
+      ...execution,
+      snapshot: backgroundScheduler.getSnapshot(new Date()),
+    });
+  });
+
+  app.post('/api/webhooks/meeting-ended', async (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const meetingTitle =
+      typeof body.meetingTitle === 'string'
+        ? body.meetingTitle.trim().slice(0, 200)
+        : typeof body.title === 'string'
+        ? body.title.trim().slice(0, 200)
+        : 'Workspace meeting';
+    const meetingNotes =
+      typeof body.meetingNotes === 'string'
+        ? body.meetingNotes.trim().slice(0, 6000)
+        : typeof body.transcript === 'string'
+        ? body.transcript.trim().slice(0, 6000)
+        : '';
+
+    const execution = await backgroundScheduler.executeEventAutomations({
+      eventType: 'meeting_ended',
+      context: {
+        meetingTitle,
+        meetingNotes,
+      },
+    });
+    return res.json({
+      ok: true,
+      ...execution,
+      snapshot: backgroundScheduler.getSnapshot(new Date()),
+    });
   });
 
   app.post('/api/automations/trigger', async (req: Request, res: Response) => {
@@ -1716,12 +1851,17 @@ async function startServer() {
       string,
       unknown
     >;
+    const ruleId = typeof body.ruleId === 'string' ? body.ruleId.trim().slice(0, 120) : undefined;
     const trigger = typeof body.trigger === 'string' ? body.trigger.trim().slice(0, 200) : '';
     const action = typeof body.action === 'string' ? body.action.trim().slice(0, 300) : '';
     const fileName =
       typeof body.fileName === 'string' ? body.fileName.trim().slice(0, 180) : '';
     const fileContent =
       typeof body.fileContent === 'string' ? body.fileContent.trim().slice(0, 8000) : '';
+    const taskTitle =
+      typeof body.taskTitle === 'string' ? body.taskTitle.trim().slice(0, 200) : '';
+    const meetingTitle =
+      typeof body.meetingTitle === 'string' ? body.meetingTitle.trim().slice(0, 200) : '';
 
     if (!trigger || !action) {
       return res.status(400).json({
@@ -1730,68 +1870,19 @@ async function startServer() {
       });
     }
 
-    const startedAt = Date.now();
-    const ai = getGeminiClient();
-    if (!ai) {
-      const compactSnippet = fileContent
-        ? fileContent.replace(/\s+/g, ' ').slice(0, 220)
-        : `Executed automation "${trigger} -> ${action}"${fileName ? ` for ${fileName}` : ''}.`;
-      return res.json({
-        ok: true,
-        live: false,
-        executedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedAt,
-        summary: compactSnippet,
-      });
-    }
-
-    try {
-      const { response } = await callGeminiWithFallback(ai, {
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: [
-                  `Automation Trigger: ${trigger}`,
-                  `Configured Action: ${action}`,
-                  fileName ? `Target File: ${fileName}` : null,
-                  fileContent ? `Document Excerpt:\n${fileContent}` : null,
-                ]
-                  .filter(Boolean)
-                  .join('\n\n'),
-              },
-            ],
-          },
-        ],
-        systemInstruction:
-          'You are Orbit Automation Engine. Execute the requested automation concisely in 1–3 crisp sentences (no Markdown headers). Focus directly on summarizing key takeaways or action items from the provided content.',
-        attachGoogleSearch: false,
-        includeThoughts: false,
-        timeoutMs: 16_000,
-      });
-      const parsed = extractThoughtAndTextFromResponse(response);
-      return res.json({
-        ok: true,
-        live: true,
-        executedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedAt,
-        summary:
-          parsed.content ||
-          `Completed "${action}"${fileName ? ` for ${fileName}` : ''}.`,
-      });
-    } catch {
-      const compactSnippet = fileContent
-        ? fileContent.replace(/\s+/g, ' ').slice(0, 220)
-        : `Automation "${action}" executed${fileName ? ` on ${fileName}` : ''}.`;
-      return res.json({
-        ok: true,
-        live: false,
-        executedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedAt,
-        summary: compactSnippet,
-      });
-    }
+    const result = await backgroundScheduler.executeAutomationRule({
+      ruleId,
+      trigger,
+      action,
+      eventType: 'manual',
+      context: {
+        fileName: fileName || undefined,
+        fileContent: fileContent || undefined,
+        taskTitle: taskTitle || undefined,
+        meetingTitle: meetingTitle || undefined,
+      },
+    });
+    return res.json(result);
   });
 
   app.post('/api/feedback', (req: Request, res: Response) => {
@@ -1862,8 +1953,13 @@ async function startServer() {
     });
   }
 
+  httpServer.on('close', () => {
+    backgroundScheduler.stopLoop();
+  });
+
   httpServer.on('error', (err) => {
     console.error(`Orbit server error on http://${HOST}:${PORT}:`, err);
+    backgroundScheduler.stopLoop();
     process.exit(1);
   });
 

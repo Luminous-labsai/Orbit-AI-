@@ -12,6 +12,7 @@ import {
   Play,
   Puzzle,
   Send,
+  Share2,
   Sparkles,
   Square,
   X,
@@ -59,6 +60,7 @@ interface TasksViewProps {
   onTogglePause: () => void;
   onStopRun: () => void;
   onApproveAction: (messageId: string) => void;
+  onReviewAction?: (messageId: string) => void;
   onSkipAction: (messageId: string) => void;
   onRegenerateMessage: (messageId: string) => void;
   activeTask: ActiveWorkspaceTask;
@@ -67,16 +69,15 @@ interface TasksViewProps {
   canvasMode?: boolean;
   onToggleCanvasMode?: () => void;
   onOpenArtifact: (artifactId: string) => void;
-  rightPaneMode?: 'activity' | 'computer' | 'artifact';
-  onChangeRightPaneMode?: (mode: 'activity' | 'computer' | 'artifact') => void;
   onUpdateArtifact: (updated: ArtifactItem) => void;
   onReviseArtifact: (instruction: string) => void;
   isRevisingArtifact?: boolean;
   onSaveArtifactToLibrary: (artifact: ArtifactItem) => void;
+  onShareArtifact?: (artifact: ArtifactItem, target?: string) => void;
+  onShareCurrentTask?: () => void;
   onOpenIntegrations?: () => void;
   onScheduleFromTask: (title: string, prompt?: string) => void;
   onOpenSourceFile: (filename: string) => void;
-  onReviewBeforeSending: () => void;
   onNewChat: () => void;
   libraryFiles: LibraryFile[];
   integrations: IntegrationItem[];
@@ -111,6 +112,7 @@ export function TasksView({
   onTogglePause,
   onStopRun,
   onApproveAction,
+  onReviewAction,
   onSkipAction,
   onRegenerateMessage,
   activeTask,
@@ -119,16 +121,15 @@ export function TasksView({
   canvasMode = false,
   onToggleCanvasMode,
   onOpenArtifact,
-  rightPaneMode = 'activity',
-  onChangeRightPaneMode,
   onUpdateArtifact,
   onReviseArtifact,
   isRevisingArtifact = false,
   onSaveArtifactToLibrary,
+  onShareArtifact,
+  onShareCurrentTask,
   onOpenIntegrations,
   onScheduleFromTask,
   onOpenSourceFile,
-  onReviewBeforeSending,
   onNewChat,
   libraryFiles,
   integrations,
@@ -955,6 +956,18 @@ export function TasksView({
                   </>
                 )}
 
+                {onShareCurrentTask && (
+                  <button
+                    type="button"
+                    onClick={onShareCurrentTask}
+                    aria-label="Share current task"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle"
+                  >
+                    <Share2 className="h-3 w-3 text-orbit-teal" />
+                    <span>Share</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={onNewChat}
@@ -978,6 +991,7 @@ export function TasksView({
                   onUpdateArtifact={onUpdateArtifact}
                   onReviseArtifact={onReviseArtifact}
                   onSaveToLibrary={onSaveArtifactToLibrary}
+                  onShareArtifact={onShareArtifact}
                   onOpenIntegrations={onOpenIntegrations}
                   onClose={() => onToggleCanvasMode?.()}
                   onNotify={onNotify}
@@ -1003,6 +1017,7 @@ export function TasksView({
                       onOpenArtifact(artifactId);
                     }}
                     onApproveAction={onApproveAction}
+                    onReviewAction={onReviewAction}
                     onSkipAction={onSkipAction}
                     onRegenerateMessage={onRegenerateMessage}
                     onScheduleFromMessage={onScheduleFromTask}

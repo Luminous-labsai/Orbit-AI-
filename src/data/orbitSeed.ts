@@ -1,4 +1,4 @@
-import {
+import type {
   ActiveWorkspaceTask,
   AutomationRule,
   IntegrationItem,
@@ -11,7 +11,7 @@ import {
   ScheduleItem,
   WorkspaceNotification,
   WorkspaceTab,
-} from '../types/orbit';
+} from '../types/orbit.ts';
 
 export const INITIAL_TABS: WorkspaceTab[] = [
   { id: 'tab-orbit-main', title: 'Orbit', view: 'tasks' },
@@ -379,7 +379,6 @@ export const INITIAL_INTEGRATIONS: IntegrationItem[] = [
 ];
 
 export const INITIAL_PRIVACY_SETTINGS: PrivacySettings = {
-  askBeforeSending: false,
   confirmExternalActions: true,
   useTaskHistory: true,
   dataRetention: '12 months',

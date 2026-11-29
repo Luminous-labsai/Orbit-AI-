@@ -26,6 +26,7 @@ interface ChatThreadProps {
   isPaused?: boolean;
   onOpenArtifact: (artifactId: string) => void;
   onApproveAction: (messageId: string) => void;
+  onReviewAction?: (messageId: string) => void;
   onSkipAction: (messageId: string) => void;
   onRegenerateMessage: (messageId: string) => void;
   onScheduleFromMessage: (title: string, prompt?: string) => void;
@@ -41,6 +42,7 @@ export function ChatThread({
   isPaused = false,
   onOpenArtifact,
   onApproveAction,
+  onReviewAction,
   onSkipAction,
   onRegenerateMessage,
   onScheduleFromMessage,
@@ -488,7 +490,7 @@ export function ChatThread({
                 </div>
 
                 {msg.approval.status === 'pending' ? (
-                  <div className="mt-3.5 flex items-center justify-end gap-2">
+                  <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => onSkipAction(msg.id)}
@@ -496,6 +498,15 @@ export function ChatThread({
                     >
                       Skip
                     </button>
+                    {onReviewAction && (
+                      <button
+                        type="button"
+                        onClick={() => onReviewAction(msg.id)}
+                        className="cursor-pointer rounded-xl border border-orbit-border px-3 py-1.5 text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+                      >
+                        Review & edit
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onApproveAction(msg.id)}

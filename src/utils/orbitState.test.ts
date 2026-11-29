@@ -22,6 +22,7 @@ import {
   inferLibraryFileExtension,
   openOrAddWorkspaceTab,
   persistTheme,
+  pruneExpiredWorkspaceData,
   readStoredTheme,
   toggleAutomationInList,
   toggleIntegrationInList,
@@ -204,3 +205,84 @@ test('createEmptyTabSession returns isolated clean session state', () => {
   assert.equal(s2.agentMode, 'agent');
 });
 
+test('pruneExpiredWorkspaceData enforces retention windows across tasks and notifications', () => {
+  const now = Date.parse('2026-11-29T12:00:00Z');
+  const tasks = [
+    {
+      id: 't-fresh',
+      title: 'Fresh task',
+      prompt: 'hi',
+      updatedAt: 'Today, 10:00 AM',
+      createdAtIso: '2026-11-29T10:00:00Z',
+      status: 'Completed' as const,
+    },
+    {
+      id: 't-45d',
+      title: '45 days old',
+      prompt: 'old',
+      updatedAt: 'Oct 15, 2026',
+      createdAtIso: '2026-10-15T10:00:00Z',
+      status: 'Completed' as const,
+    },
+    {
+      id: 't-200d',
+      title: '200 days old',
+      prompt: 'older',
+      updatedAt: 'May 10, 2026',
+      createdAtIso: '2026-05-10T10:00:00Z',
+      status: 'Completed' as const,
+    },
+  ];
+  const notifications = [
+    {
+      id: 'n-fresh',
+      title: 'Fresh alert',
+      time: 'Just now',
+      timestampIso: '2026-11-29T11:55:00Z',
+      unread: true,
+    },
+    {
+      id: 'n-45d',
+      title: 'Old alert',
+      time: 'Oct 15, 2026',
+      unread: false,
+    },
+  ];
+
+  const pruned30 = pruneExpiredWorkspaceData({
+    recentTasks: tasks,
+    notifications,
+    retention: '30 days',
+    now,
+  });
+  assert.deepEqual(
+    pruned30.recentTasks.map((t) => t.id),
+    ['t-fresh']
+  );
+  assert.equal(pruned30.prunedTasksCount, 2);
+  assert.deepEqual(
+    pruned30.notifications.map((n) => n.id),
+    ['n-fresh']
+  );
+  assert.equal(pruned30.prunedNotificationsCount, 1);
+
+  const pruned90 = pruneExpiredWorkspaceData({
+    recentTasks: tasks,
+    notifications,
+    retention: '90 days',
+    now,
+  });
+  assert.deepEqual(
+    pruned90.recentTasks.map((t) => t.id),
+    ['t-fresh', 't-45d']
+  );
+
+  const forever = pruneExpiredWorkspaceData({
+    recentTasks: tasks,
+    notifications,
+    retention: 'Forever',
+    now,
+  });
+  assert.equal(forever.recentTasks.length, 3);
+  assert.equal(forever.notifications.length, 2);
+});

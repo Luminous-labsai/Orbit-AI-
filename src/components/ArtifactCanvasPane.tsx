@@ -46,6 +46,7 @@ interface ArtifactCanvasPaneProps {
   onUpdateArtifact: (updated: ArtifactItem) => void;
   onReviseArtifact: (instruction: string) => void;
   onSaveToLibrary: (artifact: ArtifactItem) => void;
+  onShareArtifact?: (artifact: ArtifactItem, target?: string) => void;
   onOpenIntegrations?: () => void;
   onClose: () => void;
   onNotify?: (title: string, description?: string) => void;
@@ -59,6 +60,7 @@ export function ArtifactCanvasPane({
   onUpdateArtifact,
   onReviseArtifact,
   onSaveToLibrary,
+  onShareArtifact,
   onOpenIntegrations,
   onClose,
   onNotify,
@@ -136,20 +138,44 @@ export function ArtifactCanvasPane({
 
   const handleExportPdf = () => {
     setExportMenuOpen(false);
-    printArtifactPdf(artifact);
-    onNotify?.('PDF export initiated', 'Use system dialog to save or print as PDF');
+    const { filename } = printArtifactPdf(artifact);
+    onNotify?.('Exported PDF document', `${filename} downloaded`);
+    onShareArtifact?.(artifact, `PDF (.pdf): ${filename}`);
   };
 
   const handleExportDocx = () => {
     setExportMenuOpen(false);
     const { filename } = exportArtifactToFile(artifact, 'docx');
     onNotify?.('Exported Word document', `${filename} downloaded`);
+    onShareArtifact?.(artifact, `Word (.docx): ${filename}`);
+  };
+
+  const handleExportCsv = () => {
+    setExportMenuOpen(false);
+    const { filename } = exportArtifactToFile(artifact, 'csv');
+    onNotify?.('Exported CSV spreadsheet', `${filename} downloaded`);
+    onShareArtifact?.(artifact, `CSV (.csv): ${filename}`);
+  };
+
+  const handleExportXlsx = () => {
+    setExportMenuOpen(false);
+    const { filename } = exportArtifactToFile(artifact, 'xlsx');
+    onNotify?.('Exported Excel workbook', `${filename} downloaded`);
+    onShareArtifact?.(artifact, `Excel (.xlsx): ${filename}`);
+  };
+
+  const handleExportPptx = () => {
+    setExportMenuOpen(false);
+    const { filename } = exportArtifactToFile(artifact, 'pptx');
+    onNotify?.('Exported PowerPoint deck', `${filename} downloaded`);
+    onShareArtifact?.(artifact, `PowerPoint (.pptx): ${filename}`);
   };
 
   const handleExportMarkdown = () => {
     setExportMenuOpen(false);
     const { filename } = exportArtifactToFile(artifact, 'markdown');
     onNotify?.('Exported Markdown source', `${filename} downloaded`);
+    onShareArtifact?.(artifact, `Markdown (.md): ${filename}`);
   };
 
   const handleExportGoogleDocs = async () => {
@@ -163,6 +189,7 @@ export function ArtifactCanvasPane({
             ? `Created live document: ${res.title}`
             : `Created Google Doc: ${res.title}`
         );
+        onShareArtifact?.(artifact, 'Google Docs');
         setExportMenuOpen(false);
       } else {
         onNotify?.('Google Docs export notice', res.error || 'Could not export to Google Docs');
@@ -183,6 +210,7 @@ export function ArtifactCanvasPane({
             ? `Created live page: ${res.title}`
             : `Created Notion page: ${res.title}`
         );
+        onShareArtifact?.(artifact, 'Notion Workspace');
         setExportMenuOpen(false);
       } else {
         onNotify?.('Notion export notice', res.error || 'Could not export to Notion');
@@ -397,7 +425,7 @@ export function ArtifactCanvasPane({
                   </span>
                   <div className="min-w-0">
                     <div className="text-[12.5px] font-semibold">PDF Document (.pdf)</div>
-                    <div className="text-[11px] text-orbit-muted-2">Print or save as PDF</div>
+                    <div className="text-[11px] text-orbit-muted-2">Direct PDF download</div>
                   </div>
                 </button>
 
@@ -413,6 +441,51 @@ export function ArtifactCanvasPane({
                   <div className="min-w-0">
                     <div className="text-[12.5px] font-semibold">Word Document (.docx)</div>
                     <div className="text-[11px] text-orbit-muted-2">Formatted Office doc</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportXlsx}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-teal-soft text-orbit-teal">
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold">Excel Workbook (.xlsx)</div>
+                    <div className="text-[11px] text-orbit-muted-2">Spreadsheet table export</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportCsv}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-subtle text-orbit-teal">
+                    <Table2 className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold">CSV Table (.csv)</div>
+                    <div className="text-[11px] text-orbit-muted-2">Comma-separated table</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportPptx}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-lavender text-orbit-purple">
+                    <Presentation className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold">PowerPoint Deck (.pptx)</div>
+                    <div className="text-[11px] text-orbit-muted-2">Editable slide deck</div>
                   </div>
                 </button>
 
@@ -504,6 +577,17 @@ export function ArtifactCanvasPane({
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => onShareArtifact?.(artifact, 'Workspace link')}
+            aria-label="Share artifact with workspace"
+            title="Share"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-orbit-ink-secondary transition-colors hover:bg-orbit-pill hover:text-orbit-ink"
+          >
+            <Share2 className="h-3.5 w-3.5 text-orbit-teal" />
+            <span>Share</span>
+          </button>
 
           <button
             type="button"

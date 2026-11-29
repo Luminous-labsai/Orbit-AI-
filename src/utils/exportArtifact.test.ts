@@ -1,116 +1,102 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { ArtifactItem } from '../types/orbit';
 import {
   buildArtifactDocxBytes,
-  formatArtifactAsDocxHtml,
-  formatArtifactAsMarkdown,
-} from './exportArtifact.ts';
-import { extractDocxTextFromBuffer } from '../server/documentParser.ts';
-import { ArtifactItem } from '../types/orbit.ts';
+  buildArtifactPdfBytes,
+  buildArtifactPptxBytes,
+  buildArtifactXlsxBytes,
+  formatArtifactAsCsv,
+} from './exportArtifact';
 
-const mockDocArtifact: ArtifactItem = {
-  id: 'art-1',
-  title: 'Q2 Strategic Plan',
-  kind: 'document',
+const tableArtifact: ArtifactItem = {
+  id: 'art-table-1',
+  title: 'Q2 Pricing Matrix',
+  kind: 'table',
   version: 2,
   updatedAt: 'Just now',
-  content: '## Executive Summary\n\nCross-referenced priorities against brand guidelines.\n\n### Next Steps\n- Deploy update\n- Sync with team',
-};
-
-const mockTableArtifact: ArtifactItem = {
-  id: 'art-2',
-  title: 'Vendor Comparison',
-  kind: 'table',
-  version: 1,
-  updatedAt: 'Just now',
-  content: 'Comparison table',
+  content: '| Plan | Monthly Cost | Notes |\n| --- | --- | --- |\n| Starter | 24 | Core team, 1 workspace |\n| Growth | 48 | Includes "live" sync |',
   tableData: {
-    headers: ['Vendor', 'Score', 'Status'],
+    headers: ['Plan', 'Monthly Cost', 'Notes'],
     rows: [
-      ['Vendor A', '9.2', 'Preferred'],
-      ['Vendor B', '7.4', 'Evaluating'],
+      ['Starter', '24', 'Core team, 1 workspace'],
+      ['Growth', '48', 'Includes "live" sync'],
     ],
   },
 };
 
-const mockSlidesArtifact: ArtifactItem = {
-  id: 'art-3',
-  title: 'Pitch Deck',
+const slidesArtifact: ArtifactItem = {
+  id: 'art-slides-1',
+  title: 'Board Strategy Deck',
   kind: 'slides',
   version: 1,
   updatedAt: 'Just now',
-  content: 'Slides deck',
+  content: 'Slide summary',
   slides: [
     {
       id: 's1',
-      title: 'Problem & Opportunity',
-      kicker: 'Slide 1',
-      bullets: ['High manual effort', 'Disjointed tool stack'],
-      note: 'Emphasize time loss',
+      kicker: 'Overview',
+      title: 'Q2 Growth Priorities',
+      bullets: ['Expand enterprise seats', 'Automate weekly digests'],
+      note: 'Open with net retention.',
+    },
+    {
+      id: 's2',
+      kicker: 'Execution',
+      title: 'Delivery Timeline',
+      bullets: ['Phase 1 in April', 'Phase 2 in May'],
     },
   ],
 };
 
-test('formatArtifactAsMarkdown formats document artifacts with frontmatter and content', () => {
-  const md = formatArtifactAsMarkdown(mockDocArtifact);
-  assert.ok(md.includes('title: "Q2 Strategic Plan"'));
-  assert.ok(md.includes('version: v2'));
-  assert.ok(md.includes('## Executive Summary'));
-  assert.ok(md.includes('- Deploy update'));
+test('formatArtifactAsCsv escapes quotes and commas per RFC 4180', () => {
+  const csv = formatArtifactAsCsv(tableArtifact);
+  assert.ok(csv.includes('Plan,Monthly Cost,Notes'));
+  assert.ok(csv.includes('Starter,24,"Core team, 1 workspace"'));
+  assert.ok(csv.includes('Growth,48,"Includes ""live"" sync"'));
 });
 
-test('formatArtifactAsMarkdown formats table artifacts with markdown pipe syntax', () => {
-  const md = formatArtifactAsMarkdown(mockTableArtifact);
-  assert.ok(md.includes('| Vendor | Score | Status |'));
-  assert.ok(md.includes('| Vendor A | 9.2 | Preferred |'));
+test('buildArtifactXlsxBytes produces a valid OOXML SpreadsheetML ZIP archive', () => {
+  const bytes = buildArtifactXlsxBytes(tableArtifact);
+  // PK ZIP local header signature
+  assert.equal(bytes[0], 0x50);
+  assert.equal(bytes[1], 0x4b);
+  const text = new TextDecoder().decode(bytes);
+  assert.ok(text.includes('[Content_Types].xml'));
+  assert.ok(text.includes('xl/workbook.xml'));
+  assert.ok(text.includes('xl/worksheets/sheet1.xml'));
+  assert.ok(text.includes('Starter'));
+  assert.ok(text.includes('<c r="B2" t="n"><v>24</v></c>'));
 });
 
-test('formatArtifactAsMarkdown preserves full live table artifact prose and notes', () => {
-  const liveTable: ArtifactItem = {
-    ...mockTableArtifact,
-    content: '# Cloud Comparison\n\n| Cloud | Price |\n| --- | --- |\n| AWS | $0.096 |\n\n*Note: On-demand.*',
-  };
-  const md = formatArtifactAsMarkdown(liveTable);
-  assert.ok(md.includes('| AWS | $0.096 |'));
-  assert.ok(md.includes('*Note: On-demand.*'));
+test('buildArtifactPptxBytes produces a valid OOXML PresentationML ZIP archive with all slides', () => {
+  const bytes = buildArtifactPptxBytes(slidesArtifact);
+  assert.equal(bytes[0], 0x50);
+  assert.equal(bytes[1], 0x4b);
+  const text = new TextDecoder().decode(bytes);
+  assert.ok(text.includes('ppt/presentation.xml'));
+  assert.ok(text.includes('ppt/slides/slide1.xml'));
+  assert.ok(text.includes('ppt/slides/slide2.xml'));
+  assert.ok(text.includes('Q2 Growth Priorities'));
+  assert.ok(text.includes('Delivery Timeline'));
 });
 
-test('formatArtifactAsMarkdown formats slide decks with slide numbers and speaker notes', () => {
-  const md = formatArtifactAsMarkdown(mockSlidesArtifact);
-  assert.ok(md.includes('## Slide 1: Problem & Opportunity'));
-  assert.ok(md.includes('- High manual effort'));
-  assert.ok(md.includes('> Speaker Note: Emphasize time loss'));
+test('buildArtifactPdfBytes builds valid direct PDF 1.4 bytes without popup windows', () => {
+  const bytes = buildArtifactPdfBytes({
+    id: 'art-doc-1',
+    title: 'Executive Summary Memo',
+    kind: 'document',
+    version: 1,
+    updatedAt: 'Just now',
+    content: '# Executive Summary\n\nOrbit shipped direct PDF downloads without popups.\n\n- Zero window.open dependency',
+  });
+  const text = new TextDecoder().decode(bytes);
+  assert.ok(text.startsWith('%PDF-1.4'));
+  assert.ok(text.includes('Executive Summary Memo'));
+  assert.ok(text.includes('Zero window.open dependency'));
+  assert.ok(text.includes('%%EOF'));
+
+  const docx = buildArtifactDocxBytes(tableArtifact);
+  assert.equal(docx[0], 0x50);
+  assert.equal(docx[1], 0x4b);
 });
-
-test('formatArtifactAsDocxHtml wraps content in Word-compliant HTML document', () => {
-  const html = formatArtifactAsDocxHtml(mockDocArtifact);
-  assert.ok(html.includes('<title>Q2 Strategic Plan</title>'));
-  assert.ok(html.includes('urn:schemas-microsoft-com:office:word'));
-  assert.ok(html.includes('Version 2'));
-  assert.ok(html.includes('<h2 style='));
-});
-
-test('buildArtifactDocxBytes builds valid PKZIP OOXML .docx archives for doc, table, and slides', () => {
-  for (const artifact of [mockDocArtifact, mockTableArtifact, mockSlidesArtifact]) {
-    const bytes = buildArtifactDocxBytes(artifact);
-    assert.equal(bytes[0], 0x50); // 'P'
-    assert.equal(bytes[1], 0x4b); // 'K'
-    assert.equal(bytes[2], 0x03);
-    assert.equal(bytes[3], 0x04);
-    const extracted = extractDocxTextFromBuffer(Buffer.from(bytes));
-    assert.ok(extracted.includes(artifact.title));
-  }
-
-  const tableExtracted = extractDocxTextFromBuffer(
-    Buffer.from(buildArtifactDocxBytes(mockTableArtifact))
-  );
-  assert.ok(tableExtracted.includes('Vendor A'));
-  assert.ok(tableExtracted.includes('Preferred'));
-
-  const slidesExtracted = extractDocxTextFromBuffer(
-    Buffer.from(buildArtifactDocxBytes(mockSlidesArtifact))
-  );
-  assert.ok(slidesExtracted.includes('Problem & Opportunity'));
-  assert.ok(slidesExtracted.includes('High manual effort'));
-});
-

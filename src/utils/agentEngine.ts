@@ -1,9 +1,8 @@
-import {
+import type {
   ActiveWorkspaceTask,
   AgentMode,
   ArtifactItem,
   ChatMessage,
-  ComputerSnapshot,
   ContextMention,
   IntegrationItem,
   LibraryFile,
@@ -12,8 +11,8 @@ import {
   RecentTask,
   SwarmSubAgent,
   ToolCallItem,
-} from '../types/orbit';
-import { selectSwarmRoster } from './swarmRoster';
+} from '../types/orbit.ts';
+import { selectSwarmRoster } from './swarmRoster.ts';
 
 export interface MarkdownBlock {
   type: 'heading' | 'paragraph' | 'list' | 'ordered-list' | 'blockquote' | 'hr' | 'code' | 'table';
@@ -436,32 +435,6 @@ export function planAgentTurn(params: {
         ]
       : [];
 
-  const computer: ComputerSnapshot = {
-    mode: params.mode === 'research' ? 'browser' : wantsCode ? 'terminal' : 'workspace',
-    title:
-      params.mode === 'research'
-        ? 'Orbit Browser · Research Session'
-        : wantsCode
-        ? 'Orbit Sandbox · TypeScript Check'
-        : 'Orbit Workspace · Source Inspector',
-    urlOrPath:
-      params.mode === 'research'
-        ? 'https://orbit.ai/research/live-sources'
-        : wantsCode
-        ? '~/orbit-workspace/scripts/digest.ts'
-        : sources.length > 0
-        ? `orbit://library/${sources[0]}`
-        : 'orbit://workspace/chat',
-    lines: [
-      `> Query: ${cleanPrompt}`,
-      `> Mode: ${params.mode === 'agent' ? 'Autonomous Agent' : params.mode === 'research' ? 'Deep Research' : params.mode === 'swarm' ? 'Specialist Swarm' : 'Fast'}`,
-      `> Attached sources (${sources.length}): ${sources.length > 0 ? sources.join(' | ') : 'None'}`,
-      artifact
-        ? `> Artifact ready: ${artifact.title} (${artifact.kind} v${artifact.version})`
-        : '> Output mode: Conversational chat',
-    ],
-  };
-
   const tone = params.responseTone ?? 'Balanced';
   const responseText = isCasual
     ? /thanks?|thank\s+you|thx/i.test(lower)
@@ -624,7 +597,6 @@ export function planAgentTurn(params: {
     requiresReview: needsExternalApproval,
     reviewSummary: `Orbit prepared "${shortTitle}"${sources.length > 0 ? ` from ${sources.join(', ')}` : ''}.`,
     toolCalls,
-    computer,
     swarmAgents,
     steps: [
       { id: 'step-1', label: 'Understanding request', status: 'completed' },
@@ -647,6 +619,7 @@ export function planAgentTurn(params: {
     title: shortTitle,
     prompt: cleanPrompt,
     updatedAt: 'Just now',
+    createdAtIso: new Date().toISOString(),
     status: 'In progress',
     outputSummary: responseText,
     outputSources: sources,

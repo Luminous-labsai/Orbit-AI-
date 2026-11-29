@@ -197,6 +197,7 @@ export async function runLiveAgentExecution(params: {
   useTaskHistory?: boolean;
   recentTasksContext?: string;
   canvasRequested?: boolean;
+  confirmExternalActions?: boolean;
   onEvent?: (event: AgentStreamEvent) => void;
 }): Promise<{
   content: string;
@@ -226,6 +227,7 @@ export async function runLiveAgentExecution(params: {
     useTaskHistory = true,
     recentTasksContext,
     canvasRequested = false,
+    confirmExternalActions = true,
     onEvent,
   } = params;
 
@@ -711,8 +713,12 @@ export async function runLiveAgentExecution(params: {
   if (matchedWriteAppId) {
     reasoningSteps.push({
       id: 'rs-approval',
-      label: 'External write confirmation gate',
-      detail: 'Prepared action payload awaiting user approval',
+      label: confirmExternalActions
+        ? 'External write confirmation gate'
+        : 'Automatic external write dispatch',
+      detail: confirmExternalActions
+        ? 'Prepared action payload awaiting user approval'
+        : 'Confirm external actions disabled — dispatching directly',
       status: 'completed',
     });
   }

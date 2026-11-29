@@ -94,19 +94,6 @@ export interface ReasoningStep {
   status: 'running' | 'completed' | 'skipped' | 'failed';
 }
 
-export interface ComputerSnapshot {
-  mode: 'browser' | 'terminal' | 'workspace';
-  title: string;
-  urlOrPath: string;
-  lines: string[];
-  screenshotUrl?: string;
-  pageTitle?: string;
-  status?: number;
-  excerpt?: string;
-  domSummary?: string[];
-  isLoading?: boolean;
-}
-
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system-steer';
@@ -149,7 +136,7 @@ export interface TabSessionState {
   artifactsById: Record<string, ArtifactItem>;
   activeArtifact: ArtifactItem | null;
   canvasMode?: boolean;
-  rightPaneMode: 'activity' | 'computer' | 'artifact';
+  rightPaneMode: 'activity' | 'artifact';
   sessionDirty: boolean;
 }
 
@@ -158,6 +145,7 @@ export interface RecentTask {
   title: string;
   prompt: string;
   updatedAt: string;
+  createdAtIso?: string;
   status: 'Completed' | 'In progress' | 'Draft';
   mode?: AgentMode;
   outputSummary?: string;
@@ -215,7 +203,6 @@ export interface ActiveWorkspaceTask {
   outputHighlights?: string[];
   outputSources?: string[];
   toolCalls?: ToolCallItem[];
-  computer?: ComputerSnapshot;
   swarmAgents?: SwarmSubAgent[];
 }
 
@@ -224,11 +211,20 @@ export interface ScheduleItem {
   title: string;
   cadence: string;
   nextRun: string;
+  nextRunAt?: string;
   enabled: boolean;
   iconType: 'doc' | 'mail' | 'calendar';
   lastRunAt?: string;
+  lastRunAtIso?: string;
+  lastSummary?: string;
   prompt?: string;
 }
+
+export type AutomationEventType =
+  | 'file_added'
+  | 'task_shared'
+  | 'meeting_ended'
+  | 'task_completed';
 
 export interface AutomationRule {
   id: string;
@@ -236,6 +232,24 @@ export interface AutomationRule {
   action: string;
   enabled: boolean;
   runCount?: number;
+  lastRunAt?: string;
+  lastRunAtIso?: string;
+  lastSummary?: string;
+}
+
+export interface AutomationRunLogEntry {
+  id: string;
+  kind: 'schedule' | 'automation';
+  sourceId: string;
+  title: string;
+  triggerOrCadence: string;
+  executedAt: string;
+  executedAtLabel: string;
+  durationMs: number;
+  live: boolean;
+  summary: string;
+  eventType?: AutomationEventType | 'manual' | 'scheduled';
+  sources?: string[];
 }
 
 export interface LibraryFile {
@@ -273,7 +287,6 @@ export interface IntegrationItem {
 }
 
 export interface PrivacySettings {
-  askBeforeSending: boolean;
   confirmExternalActions: boolean;
   useTaskHistory: boolean;
   dataRetention: '30 days' | '90 days' | '6 months' | '12 months' | 'Forever';
@@ -311,6 +324,7 @@ export interface WorkspaceNotification {
   id: string;
   title: string;
   time: string;
+  timestampIso?: string;
   unread: boolean;
   targetView?: OrbitView;
   targetTaskId?: string;

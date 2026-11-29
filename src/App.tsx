@@ -23,7 +23,9 @@ import {
   ActiveWorkspaceTask,
   AgentMode,
   ArtifactItem,
+  AutomationEventType,
   AutomationRule,
+  AutomationRunLogEntry,
   ChatMessage,
   IntegrationItem,
   LibraryFile,
@@ -52,11 +54,18 @@ import {
   getViewLabel,
   openOrAddWorkspaceTab,
   persistTheme,
+  pruneExpiredWorkspaceData,
   readStoredTheme,
   toggleAutomationInList,
   toggleIntegrationInList,
   toggleScheduleInList,
 } from './utils/orbitState';
+import {
+  isMeetingEndedPrompt,
+  matchAutomationsForEvent,
+  normalizeScheduleItem,
+  reconcileSchedules,
+} from './utils/schedulerEngine';
 import {
   shouldShowLibrarySkeleton,
   shouldShowTasksSkeleton,
@@ -91,6 +100,13 @@ import {
   loadWorkspaceFromStorage,
   saveWorkspaceToStorage,
 } from './utils/localPersistence';
+import {
+  clearLibraryFilePayloads,
+  deleteLibraryFilePayload,
+  hydrateLibraryFilesWithPayloads,
+  loadLibraryFilePayloads,
+  saveLibraryFilePayloads,
+} from './utils/fileBlobStore';
 import { getBrowserSupabaseClient } from './utils/supabaseClient';
 import type { SupabaseStatusSummary } from './server/supabaseStore';
 import { Sidebar } from './components/Sidebar';
@@ -170,15 +186,19 @@ export default function App() {
 
   // Automations state
   const [schedules, setSchedules] = useState<ScheduleItem[]>(() =>
-    initialSnapshot?.schedules && initialSnapshot.schedules.length > 0
+    (initialSnapshot?.schedules && initialSnapshot.schedules.length > 0
       ? initialSnapshot.schedules
       : INITIAL_SCHEDULES
+    ).map((s) => normalizeScheduleItem(s))
   );
   const [automations, setAutomations] = useState<AutomationRule[]>(() =>
     initialSnapshot?.automations && initialSnapshot.automations.length > 0
       ? initialSnapshot.automations
       : INITIAL_AUTOMATIONS
   );
+  const [schedulerRunHistory, setSchedulerRunHistory] = useState<
+    AutomationRunLogEntry[]
+  >([]);
   const [scheduleDraftTitle, setScheduleDraftTitle] = useState('');
   const [scheduleDraftPrompt, setScheduleDraftPrompt] = useState('');
 
@@ -189,6 +209,10 @@ export default function App() {
       : INITIAL_LIBRARY_FILES
   );
   const libraryFilesRef = useRef<LibraryFile[]>(libraryFiles);
+  const schedulesRef = useRef<ScheduleItem[]>(schedules);
+  const automationsRef = useRef<AutomationRule[]>(automations);
+  const seenServerRunIdsRef = useRef<Set<string>>(new Set());
+  const hasInitializedSchedulerPollRef = useRef(false);
   const pendingUploadsRef = useRef<Promise<void>[]>([]);
 
   const currentSession =
@@ -201,7 +225,6 @@ export default function App() {
   const messages = currentSession.messages;
   const artifactsById = currentSession.artifactsById;
   const activeArtifact = currentSession.activeArtifact;
-  const rightPaneMode = currentSession.rightPaneMode;
   const canvasMode = Boolean(currentSession.canvasMode);
   const isRunning = Boolean(runningByTab[activeTabId]);
   const isPaused = Boolean(pausedByTab[activeTabId]);
@@ -283,17 +306,32 @@ export default function App() {
     ...INITIAL_NOTIFICATION_SETTINGS,
     ...(initialSnapshot?.notificationSettings ?? {}),
   }));
+  const notificationSettingsRef = useRef<NotificationSettings>(notificationSettings);
+  notificationSettingsRef.current = notificationSettings;
 
-  // Notifications & Toasts
-  const [notifications, setNotifications] = useState<WorkspaceNotification[]>(() =>
-    initialSnapshot?.notifications && initialSnapshot.notifications.length > 0
-      ? initialSnapshot.notifications
-      : INITIAL_NOTIFICATIONS
+  // Notifications & Toasts (enforcing initial dataRetention immediately)
+  const initialRetention =
+    initialSnapshot?.privacySettings?.dataRetention ?? INITIAL_PRIVACY_SETTINGS.dataRetention;
+  const initialRetainedData = pruneExpiredWorkspaceData({
+    recentTasks:
+      initialSnapshot?.recentTasks && initialSnapshot.recentTasks.length > 0
+        ? initialSnapshot.recentTasks
+        : INITIAL_RECENT_TASKS,
+    notifications:
+      initialSnapshot?.notifications && initialSnapshot.notifications.length > 0
+        ? initialSnapshot.notifications
+        : INITIAL_NOTIFICATIONS,
+    retention: initialRetention,
+  });
+
+  const [notifications, setNotifications] = useState<WorkspaceNotification[]>(
+    () => initialRetainedData.notifications
   );
   const [toast, setToast] = useState<ToastItem | null>(null);
 
   // Modals state
   const [showReviewModal, setShowReviewModal] = useState(false);
+  const [reviewApprovalMsgId, setReviewApprovalMsgId] = useState<string | null>(null);
   const [showCreateScheduleModal, setShowCreateScheduleModal] = useState(false);
   const [showAddAutomationModal, setShowAddAutomationModal] = useState(false);
   const [showRequestIntegrationModal, setShowRequestIntegrationModal] = useState(false);
@@ -302,10 +340,8 @@ export default function App() {
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
 
-  const [recentTasks, setRecentTasks] = useState<RecentTask[]>(() =>
-    initialSnapshot?.recentTasks && initialSnapshot.recentTasks.length > 0
-      ? initialSnapshot.recentTasks
-      : INITIAL_RECENT_TASKS
+  const [recentTasks, setRecentTasks] = useState<RecentTask[]>(
+    () => initialRetainedData.recentTasks
   );
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
@@ -327,13 +363,14 @@ export default function App() {
       settingKey?: keyof NotificationSettings;
     }
   ) => {
-    if (options?.settingKey && !notificationSettings[options.settingKey]) {
+    if (options?.settingKey && !notificationSettingsRef.current[options.settingKey]) {
       return;
     }
     const nextItem: WorkspaceNotification = {
       id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title,
       time: 'Just now',
+      timestampIso: new Date().toISOString(),
       unread: true,
       targetView: options?.targetView,
       targetTaskId: options?.targetTaskId,
@@ -355,6 +392,139 @@ export default function App() {
   useEffect(() => {
     libraryFilesRef.current = libraryFiles;
   }, [libraryFiles]);
+
+  useEffect(() => {
+    schedulesRef.current = schedules;
+  }, [schedules]);
+
+  useEffect(() => {
+    automationsRef.current = automations;
+  }, [automations]);
+
+  // Sync schedules, automations, and workspace file summaries to server background scheduler
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void fetch('/api/schedules/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schedules,
+          automations,
+          workspaceFiles: libraryFiles.slice(0, 30).map((f) => ({
+            name: f.name,
+            summary: f.summary,
+            content: f.content?.slice(0, 3500),
+          })),
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: {
+          ok?: boolean;
+          runHistory?: AutomationRunLogEntry[];
+        } | null) => {
+          if (data?.ok && Array.isArray(data.runHistory)) {
+            setSchedulerRunHistory(data.runHistory);
+            if (!hasInitializedSchedulerPollRef.current) {
+              data.runHistory.forEach((entry) =>
+                seenServerRunIdsRef.current.add(entry.id)
+              );
+              hasInitializedSchedulerPollRef.current = true;
+            }
+          }
+        })
+        .catch(() => undefined);
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+  }, [schedules, automations, libraryFiles]);
+
+  // Poll server background scheduler so automatic runs update UI, notifications, and task history live
+  useEffect(() => {
+    const pollSchedulerState = async () => {
+      try {
+        const res = await fetch('/api/schedules/state');
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          schedules?: ScheduleItem[];
+          runHistory?: AutomationRunLogEntry[];
+        } | null;
+        if (!data?.ok) return;
+
+        if (Array.isArray(data.schedules)) {
+          const serverSchedules = data.schedules;
+          setSchedules((prev) => {
+            const merged = reconcileSchedules(prev, serverSchedules);
+            const changed = merged.some((item, idx) => {
+              const orig = prev[idx];
+              return (
+                !orig ||
+                orig.lastRunAtIso !== item.lastRunAtIso ||
+                orig.nextRun !== item.nextRun ||
+                orig.nextRunAt !== item.nextRunAt ||
+                orig.lastSummary !== item.lastSummary
+              );
+            });
+            return changed ? merged : prev;
+          });
+        }
+
+        if (Array.isArray(data.runHistory)) {
+          setSchedulerRunHistory(data.runHistory);
+          if (!hasInitializedSchedulerPollRef.current) {
+            data.runHistory.forEach((entry) =>
+              seenServerRunIdsRef.current.add(entry.id)
+            );
+            hasInitializedSchedulerPollRef.current = true;
+            return;
+          }
+
+          const newBackgroundRuns = data.runHistory.filter(
+            (entry) =>
+              entry.kind === 'schedule' &&
+              entry.eventType === 'scheduled' &&
+              !seenServerRunIdsRef.current.has(entry.id)
+          );
+
+          for (const entry of newBackgroundRuns) {
+            seenServerRunIdsRef.current.add(entry.id);
+            const taskId = `task-sched-${entry.id}`;
+            if (privacySettings.useTaskHistory) {
+              const bgTask: RecentTask = {
+                id: taskId,
+                title: `Scheduled: ${entry.title}`,
+                prompt: `Automatic background run (${entry.triggerOrCadence})`,
+                updatedAt: entry.executedAtLabel || 'Just now',
+                createdAtIso: entry.executedAt || new Date().toISOString(),
+                status: 'Completed',
+                outputSummary: entry.summary,
+                outputHighlights: [entry.summary],
+                outputSources: entry.sources ?? ['Workspace context'],
+              };
+              setRecentTasks((prev) => [bgTask, ...prev].slice(0, 40));
+            }
+            pushToast(`Background schedule ran: ${entry.title}`, entry.summary.slice(0, 90));
+            pushNotification(`Scheduled job "${entry.title}" ran automatically`, {
+              targetView: 'automations',
+              settingKey: 'scheduleDigests',
+            });
+          }
+
+          data.runHistory.forEach((entry) =>
+            seenServerRunIdsRef.current.add(entry.id)
+          );
+        }
+      } catch {
+        // Non-blocking background poll
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollSchedulerState();
+    }, 4_000);
+
+    return () => window.clearInterval(intervalId);
+  }, [privacySettings.useTaskHistory]);
 
   useEffect(() => {
     return () => {
@@ -461,6 +631,10 @@ export default function App() {
             'Composio key not configured',
             'Set COMPOSIO_API_KEY in your server environment (.env)'
           );
+          pushNotification('Composio key missing — integration sync requires setup', {
+            targetView: 'integrations',
+            settingKey: 'integrationAlerts',
+          });
         }
         return;
       }
@@ -494,11 +668,24 @@ export default function App() {
               ? `${tools.length} managed tools ready`
               : 'Connected via server proxy'
           );
+          pushNotification(
+            tools.length > 0
+              ? `Integration sync complete (${tools.length} Composio tools ready)`
+              : 'Composio integration synced',
+            {
+              targetView: 'integrations',
+              settingKey: 'integrationAlerts',
+            }
+          );
         }
       }
     } catch {
       if (probe) {
         pushToast('Unable to reach Composio server proxy');
+        pushNotification('Composio integration sync failed — check connector status', {
+          targetView: 'integrations',
+          settingKey: 'integrationAlerts',
+        });
       }
     }
   };
@@ -633,8 +820,15 @@ export default function App() {
       }
 
       if (data.state) {
+        const effectiveRetention =
+          data.state.settings?.privacy?.dataRetention ?? privacySettings.dataRetention;
         if (Array.isArray(data.state.recentTasks) && data.state.recentTasks.length > 0) {
-          setRecentTasks(data.state.recentTasks);
+          const prunedCloud = pruneExpiredWorkspaceData({
+            recentTasks: data.state.recentTasks,
+            notifications: [],
+            retention: effectiveRetention,
+          });
+          setRecentTasks(prunedCloud.recentTasks);
         }
         if (Array.isArray(data.state.schedules) && data.state.schedules.length > 0) {
           setSchedules(data.state.schedules);
@@ -643,7 +837,9 @@ export default function App() {
           setAutomations(data.state.automations);
         }
         if (Array.isArray(data.state.libraryFiles) && data.state.libraryFiles.length > 0) {
-          setLibraryFiles(data.state.libraryFiles);
+          const cloudFiles = data.state.libraryFiles;
+          void saveLibraryFilePayloads(cloudFiles);
+          setLibraryFiles(cloudFiles);
         }
         if (Array.isArray(data.state.integrations) && data.state.integrations.length > 0) {
           const map = new Map(data.state.integrations.map((item) => [item.id, item]));
@@ -750,6 +946,13 @@ export default function App() {
     const maxCap = window.setTimeout(() => {
       if (!cancelled) setIsWorkspaceInitializing(false);
     }, 1800);
+
+    void loadLibraryFilePayloads().then((payloads) => {
+      if (cancelled || Object.keys(payloads).length === 0) return;
+      const hydrated = hydrateLibraryFilesWithPayloads(libraryFilesRef.current, payloads);
+      libraryFilesRef.current = hydrated;
+      setLibraryFiles(hydrated);
+    });
 
     void Promise.allSettled([
       syncComposioFromServer(false, false),
@@ -1113,10 +1316,23 @@ export default function App() {
           setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
           const finishedTitle =
             sessionsRef.current[targetTabId]?.activeTask?.title || planned.activeTask.title;
+          const finalResponseText = targetWords.join(' ').trim();
           pushNotification(`Completed "${finishedTitle}"`, {
             targetView: 'tasks',
             targetTaskId: conversationTaskId,
           });
+
+          if (isMeetingEndedPrompt(promptText)) {
+            void triggerAutomationsForEvent('meeting_ended', {
+              meetingTitle: finishedTitle,
+              meetingNotes: finalResponseText.slice(0, 3500),
+            });
+          } else if (!isCasualChat) {
+            void triggerAutomationsForEvent('task_completed', {
+              taskTitle: finishedTitle,
+              taskSummary: finalResponseText.slice(0, 1500),
+            });
+          }
         }
       }, 45);
     };
@@ -1291,6 +1507,7 @@ export default function App() {
           attachedDocuments,
           connectedApps: integrations.filter((i) => i.connected).map((i) => i.name),
           webSearchEnabled,
+          confirmExternalActions: privacySettings.confirmExternalActions,
           canvasRequested: wantsCanvas,
         }),
       });
@@ -1489,13 +1706,55 @@ export default function App() {
   const applySteerInstruction = (instruction: string, targetTabId: string) => {
     const clean = instruction.trim();
     if (!clean) return;
+
+    const currentSnap = sessionsRef.current[targetTabId] ?? createEmptyTabSession();
+    const lastUserMsg = [...currentSnap.messages]
+      .reverse()
+      .find((m) => m.role === 'user');
+    const inheritedSources =
+      currentSnap.attachedFiles.length > 0
+        ? [...currentSnap.attachedFiles]
+        : [...(lastUserMsg?.attachedSources ?? [])];
+
+    // Abort any live /api/agent/run stream and clear active timers before redirecting
+    clearTabTimers(targetTabId);
+    abortByTabRef.current[targetTabId]?.abort();
+    abortByTabRef.current[targetTabId] = null;
+    pausedByTabRef.current[targetTabId] = false;
+    setPausedByTab((prev) => ({ ...prev, [targetTabId]: false }));
+    setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
+
     const steerMsg: ChatMessage = {
       id: `msg-steer-${Date.now()}`,
       role: 'system-steer',
       content: clean,
       timestamp: 'Just now',
     };
+
     updateTabSession(targetTabId, (prev) => {
+      const cleanedMessages: ChatMessage[] = [];
+      for (const m of prev.messages) {
+        if (m.isStreaming) {
+          if (m.content.trim().length > 0) {
+            cleanedMessages.push({
+              ...m,
+              isStreaming: false,
+              content: `${m.content.trimEnd()} [redirected]`,
+              reasoningSteps: (m.reasoningSteps ?? []).map((s) =>
+                s.status === 'running' ? { ...s, status: 'skipped' as const } : s
+              ),
+              swarmAgents: m.swarmAgents?.map((a) =>
+                a.status === 'working'
+                  ? { ...a, status: 'completed' as const, currentActivity: 'Redirected' }
+                  : a
+              ),
+            });
+          }
+        } else {
+          cleanedMessages.push(m);
+        }
+      }
+
       let nextArtifact = prev.activeArtifact;
       let nextArtifactsById = prev.artifactsById;
       if (prev.activeArtifact && integrationsStatus?.geminiConfigured === false) {
@@ -1503,16 +1762,21 @@ export default function App() {
         nextArtifact = updated;
         nextArtifactsById = { ...prev.artifactsById, [updated.id]: updated };
       }
+
       return {
         ...prev,
         sessionDirty: true,
         promptValue: '',
-        messages: [...prev.messages, steerMsg],
+        messages: [...cleanedMessages, steerMsg],
         activeArtifact: nextArtifact,
         artifactsById: nextArtifactsById,
       };
     });
-    pushToast('Mid-run instruction applied', clean);
+
+    pushToast('Redirecting live run', clean);
+    void startStreamingTurn(clean, inheritedSources, false, undefined, {
+      tabId: targetTabId,
+    });
   };
 
   const handleRunTask = (
@@ -1794,6 +2058,7 @@ export default function App() {
   };
 
   const upsertUploadedFilesIntoLibrary = (uploaded: LibraryFile[]) => {
+    void saveLibraryFilePayloads(uploaded);
     const uploadedNames = new Set(uploaded.map((f) => f.name.toLowerCase()));
     const nextSnapshot = [
       ...uploaded,
@@ -1805,58 +2070,149 @@ export default function App() {
     setLibraryFiles(nextSnapshot);
   };
 
-  const triggerFileAddedAutomations = async (uploadedFiles: LibraryFile[]) => {
-    if (uploadedFiles.length === 0) return;
-    const matchingRules = automations.filter(
-      (rule) => rule.enabled && /file.*add|upload/i.test(rule.trigger)
+  const triggerAutomationsForEvent = async (
+    eventType: AutomationEventType,
+    context: {
+      fileId?: string;
+      fileName?: string;
+      fileContent?: string;
+      taskTitle?: string;
+      taskSummary?: string;
+      meetingTitle?: string;
+      meetingNotes?: string;
+      sharedTarget?: string;
+    }
+  ) => {
+    const matchingRules = matchAutomationsForEvent(
+      automationsRef.current,
+      eventType
     );
     if (matchingRules.length === 0) return;
 
-    const primaryRule = matchingRules[0];
-    for (const file of uploadedFiles.slice(0, 3)) {
-      try {
-        const res = await fetch('/api/automations/trigger', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            trigger: primaryRule.trigger,
-            action: primaryRule.action,
-            fileName: file.name,
-            fileContent: file.content || file.summary || '',
-          }),
-        });
-        const data = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          summary?: string;
-        } | null;
-        if (res.ok && data?.ok) {
-          setAutomations((prev) =>
-            prev.map((a) =>
-              a.id === primaryRule.id
-                ? { ...a, runCount: (a.runCount ?? 0) + 1 }
-                : a
+    try {
+      const res = await fetch('/api/automations/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType,
+          rules: automationsRef.current,
+          context,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        results?: Array<{
+          ruleId: string;
+          trigger: string;
+          action: string;
+          executedAt: string;
+          executedAtLabel: string;
+          summary: string;
+        }>;
+        snapshot?: {
+          runHistory?: AutomationRunLogEntry[];
+        };
+      } | null;
+
+      if (!res.ok || !data?.ok || !Array.isArray(data.results) || data.results.length === 0) {
+        return;
+      }
+
+      const byRuleId = new Map(data.results.map((r) => [r.ruleId, r]));
+      setAutomations((prev) =>
+        prev.map((rule) => {
+          const hit = byRuleId.get(rule.id);
+          if (!hit) return rule;
+          return {
+            ...rule,
+            runCount: (rule.runCount ?? 0) + 1,
+            lastRunAt: hit.executedAtLabel,
+            lastRunAtIso: hit.executedAt,
+            lastSummary: hit.summary,
+          };
+        })
+      );
+
+      if (data.snapshot?.runHistory) {
+        data.snapshot.runHistory.forEach((e) =>
+          seenServerRunIdsRef.current.add(e.id)
+        );
+        setSchedulerRunHistory(data.snapshot.runHistory);
+      }
+
+      if (eventType === 'file_added' && context.fileId) {
+        const primarySummary = data.results[0]?.summary;
+        if (primarySummary) {
+          setLibraryFiles((prev) =>
+            prev.map((f) =>
+              f.id === context.fileId ? { ...f, summary: primarySummary } : f
             )
           );
-          if (data.summary) {
-            setLibraryFiles((prev) =>
-              prev.map((f) =>
-                f.id === file.id ? { ...f, summary: data.summary } : f
-              )
-            );
-          }
-          pushToast(
-            `Automation ran: ${primaryRule.action}`,
-            `${file.name} summarized in Library`
-          );
-          pushNotification(
-            `Automation "${primaryRule.action}" completed for ${file.name}`,
-            { targetView: 'library' }
-          );
         }
-      } catch {
-        // Non-blocking background automation
       }
+
+      for (const item of data.results) {
+        const targetLabel =
+          context.fileName ||
+          context.meetingTitle ||
+          context.taskTitle ||
+          'workspace event';
+        pushToast(`Automation ran: ${item.action}`, `${targetLabel}`);
+        pushNotification(
+          `Automation "${item.action}" completed for ${targetLabel}`,
+          {
+            targetView: eventType === 'file_added' ? 'library' : 'automations',
+          }
+        );
+      }
+    } catch {
+      // Non-blocking background automation
     }
+  };
+
+  const triggerFileAddedAutomations = async (uploadedFiles: LibraryFile[]) => {
+    if (uploadedFiles.length === 0) return;
+    for (const file of uploadedFiles.slice(0, 3)) {
+      await triggerAutomationsForEvent('file_added', {
+        fileId: file.id,
+        fileName: file.name,
+        fileContent: file.content || file.summary || '',
+      });
+    }
+  };
+
+  const handleShareTaskOrArtifact = (
+    artifact?: ArtifactItem | null,
+    target = 'Workspace link'
+  ) => {
+    const title = artifact?.title || activeTask.title || 'Workspace task';
+    const summaryText =
+      artifact?.content?.slice(0, 1200) ||
+      activeTask.outputSummary ||
+      messages
+        .filter((m) => m.role === 'assistant')
+        .slice(-1)[0]
+        ?.content?.slice(0, 1200) ||
+      title;
+
+    if (target === 'Workspace link') {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(`# ${title}\n\n${summaryText}`)
+          .catch(() => undefined);
+      }
+      pushToast(`Shared "${title}"`, 'Summary copied and workspace event logged');
+    }
+
+    pushNotification(`Shared "${title}" via ${target}`, {
+      targetView: 'automations',
+    });
+
+    void triggerAutomationsForEvent('task_shared', {
+      taskTitle: title,
+      taskSummary: summaryText,
+      sharedTarget: target,
+    });
   };
 
   const handleUploadLibraryFiles = async (fileList: FileList) => {
@@ -1937,8 +2293,13 @@ export default function App() {
 
   const handleRunScheduleNow = (item: ScheduleItem) => {
     const targetTabId = activeTabId;
+    const nowIso = new Date().toISOString();
     setSchedules((prev) =>
-      prev.map((s) => (s.id === item.id ? { ...s, lastRunAt: 'Just now' } : s))
+      prev.map((s) =>
+        s.id === item.id
+          ? normalizeScheduleItem({ ...s, lastRunAt: 'Just now', lastRunAtIso: nowIso })
+          : s
+      )
     );
     navigateToView('tasks', targetTabId);
 
@@ -1967,6 +2328,7 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        id: item.id,
         title: item.title,
         cadence: item.cadence,
         prompt,
@@ -1974,7 +2336,30 @@ export default function App() {
       }),
     })
       .then((r) => r.json().catch(() => null))
-      .then(() => {
+      .then((data: {
+        ok?: boolean;
+        executedAt?: string;
+        executedAtLabel?: string;
+        summary?: string;
+        nextRunAt?: string;
+        nextRun?: string;
+      } | null) => {
+        if (data?.ok) {
+          setSchedules((prev) =>
+            prev.map((s) =>
+              s.id === item.id
+                ? {
+                    ...s,
+                    lastRunAt: data.executedAtLabel ?? s.lastRunAt,
+                    lastRunAtIso: data.executedAt ?? s.lastRunAtIso,
+                    lastSummary: data.summary ?? s.lastSummary,
+                    nextRunAt: data.nextRunAt ?? s.nextRunAt,
+                    nextRun: data.nextRun ?? s.nextRun,
+                  }
+                : s
+            )
+          );
+        }
         pushNotification(`Scheduled job "${item.title}" executed`, {
           targetView: 'automations',
           settingKey: 'scheduleDigests',
@@ -2014,6 +2399,7 @@ export default function App() {
     abortByTabRef.current = {};
     pausedByTabRef.current = {};
     clearWorkspaceStorage();
+    void clearLibraryFilePayloads();
 
     setTabs(INITIAL_TABS);
     setActiveTabId(INITIAL_TABS[0].id);
@@ -2038,6 +2424,196 @@ export default function App() {
     void syncIntegrationsStatus();
     void syncComposioFromServer(false, false);
     pushToast('Workspace reset to defaults');
+  };
+
+  const dispatchApprovalMessage = async (
+    targetTabId: string,
+    msgId: string,
+    editedBodyText?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const currentMsgs = sessionsRef.current[targetTabId]?.messages ?? messages;
+    const targetMsg = currentMsgs.find((m) => m.id === msgId);
+    const approval = targetMsg?.approval;
+    if (!approval) {
+      return { ok: false, error: 'No pending approval request found.' };
+    }
+
+    const appItem = integrations.find((i) => i.id === approval.integrationId);
+    const canDispatch = Boolean(
+      approval.integrationId &&
+        integrationsStatus?.composioConfigured &&
+        appItem?.connected
+    );
+
+    if (!canDispatch) {
+      const reason = !integrationsStatus?.composioConfigured
+        ? `Blocked: Live connector (${approval.integrationName}) is not configured on the server (COMPOSIO_API_KEY missing).`
+        : `Blocked: Connect ${approval.integrationName} in Integrations before dispatching external actions.`;
+
+      updateTabSession(targetTabId, (prev) => ({
+        ...prev,
+        sessionDirty: true,
+        messages: prev.messages.map((m) =>
+          m.id === msgId && m.approval
+            ? {
+                ...m,
+                approval: {
+                  ...m.approval,
+                  status: 'blocked',
+                  resultMessage: reason,
+                },
+              }
+            : m
+        ),
+        activeTask: { ...prev.activeTask, requiresReview: false },
+      }));
+      pushToast(`${approval.integrationName} write blocked`, reason);
+      pushNotification(`Blocked write to ${approval.integrationName}`, {
+        targetView: 'integrations',
+        settingKey: 'reviewApprovals',
+      });
+      pushNotification(`${approval.integrationName} needs authorization before dispatch`, {
+        targetView: 'integrations',
+        settingKey: 'integrationAlerts',
+      });
+      return { ok: false, error: reason };
+    }
+
+    const baseBodyText =
+      typeof approval.toolArguments?.markdown_text === 'string'
+        ? approval.toolArguments.markdown_text
+        : typeof approval.toolArguments?.text === 'string'
+        ? approval.toolArguments.text
+        : typeof approval.toolArguments?.content === 'string'
+        ? approval.toolArguments.content
+        : approval.payloadPreview;
+    const fullBodyText =
+      typeof editedBodyText === 'string' && editedBodyText.trim().length > 0
+        ? editedBodyText
+        : baseBodyText;
+
+    const mergedToolArgs: Record<string, unknown> = {
+      ...(approval.toolArguments ?? {}),
+    };
+    if (typeof approval.toolArguments?.markdown_text === 'string') {
+      mergedToolArgs.markdown_text = fullBodyText;
+    } else if (typeof approval.toolArguments?.content === 'string') {
+      mergedToolArgs.content = fullBodyText;
+    } else {
+      mergedToolArgs.text = fullBodyText;
+    }
+
+    try {
+      const r = await fetch(`/api/integrations/${approval.integrationId}/action`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(supabaseToken ? { Authorization: `Bearer ${supabaseToken}` } : {}),
+        },
+        body: JSON.stringify({
+          operation: 'write',
+          confirmed: true,
+          toolSlug: approval.toolSlug,
+          arguments: mergedToolArgs,
+          text: fullBodyText,
+        }),
+      });
+      const body = (await r.json().catch(() => null)) as {
+        ok?: boolean;
+        needsAuth?: boolean;
+        resultUrl?: string | null;
+        toolSlug?: string;
+        error?: string;
+      } | null;
+
+      if (r.ok && body?.ok) {
+        updateTabSession(targetTabId, (prev) => ({
+          ...prev,
+          sessionDirty: true,
+          messages: prev.messages.map((m) =>
+            m.id === msgId && m.approval
+              ? {
+                  ...m,
+                  approval: {
+                    ...m.approval,
+                    status: 'approved',
+                    toolArguments: mergedToolArgs,
+                    resultUrl: body.resultUrl ?? undefined,
+                    resultMessage: `Dispatched to ${approval.integrationName} (${body.toolSlug || approval.toolSlug || 'Composio'})`,
+                  },
+                }
+              : m
+          ),
+          activeTask: {
+            ...prev.activeTask,
+            requiresReview: false,
+            ...(editedBodyText ? { reviewSummary: editedBodyText } : {}),
+            steps: prev.activeTask.steps.map((s) => ({
+              ...s,
+              status: 'completed',
+              subSteps: s.subSteps?.map((sub) => ({ ...sub, status: 'completed' })),
+            })),
+          },
+        }));
+        pushToast(
+          `Dispatched to ${approval.integrationName}`,
+          body.resultUrl
+            ? `Created live item: ${body.resultUrl}`
+            : 'Live write action executed'
+        );
+        pushNotification(`Dispatched action to ${approval.integrationName}`, {
+          targetView: 'tasks',
+          settingKey: 'reviewApprovals',
+        });
+        return { ok: true };
+      }
+
+      const errText = body?.error || `HTTP ${r.status}`;
+      updateTabSession(targetTabId, (prev) => ({
+        ...prev,
+        sessionDirty: true,
+        messages: prev.messages.map((m) =>
+          m.id === msgId && m.approval
+            ? {
+                ...m,
+                approval: {
+                  ...m.approval,
+                  status: 'blocked',
+                  resultMessage: `Blocked: ${errText}`,
+                },
+              }
+            : m
+        ),
+        activeTask: { ...prev.activeTask, requiresReview: false },
+      }));
+      pushToast(`${approval.integrationName} write blocked`, errText);
+      if (body?.needsAuth) {
+        pushNotification(`${approval.integrationName} requires re-authentication`, {
+          targetView: 'integrations',
+          settingKey: 'integrationAlerts',
+        });
+      }
+      return { ok: false, error: errText };
+    } catch {
+      const errText = `Unable to reach ${approval.integrationName} integration endpoint.`;
+      updateTabSession(targetTabId, (prev) => ({
+        ...prev,
+        messages: prev.messages.map((m) =>
+          m.id === msgId && m.approval
+            ? {
+                ...m,
+                approval: {
+                  ...m.approval,
+                  status: 'blocked',
+                  resultMessage: `Blocked: ${errText}`,
+                },
+              }
+            : m
+        ),
+      }));
+      pushToast(`Unable to dispatch to ${approval.integrationName}`);
+      return { ok: false, error: errText };
+    }
   };
 
   const handleOpenSourceFile = (filename: string) => {
@@ -2173,150 +2749,11 @@ export default function App() {
               onTogglePause={handleTogglePause}
               onStopRun={handleStopRun}
               onApproveAction={(msgId) => {
-                const targetTabId = activeTabId;
-                const currentMsgs = sessionsRef.current[targetTabId]?.messages ?? messages;
-                const targetMsg = currentMsgs.find((m) => m.id === msgId);
-                const approval = targetMsg?.approval;
-                if (!approval) return;
-
-                const appItem = integrations.find((i) => i.id === approval.integrationId);
-                const canDispatch = Boolean(
-                  approval.integrationId &&
-                    integrationsStatus?.composioConfigured &&
-                    appItem?.connected
-                );
-
-                if (!canDispatch) {
-                  const reason = !integrationsStatus?.composioConfigured
-                    ? `Blocked: Live connector (${approval.integrationName}) is not configured on the server (COMPOSIO_API_KEY missing).`
-                    : `Blocked: Connect ${approval.integrationName} in Integrations before dispatching external actions.`;
-
-                  updateTabSession(targetTabId, (prev) => ({
-                    ...prev,
-                    sessionDirty: true,
-                    messages: prev.messages.map((m) =>
-                      m.id === msgId && m.approval
-                        ? {
-                            ...m,
-                            approval: {
-                              ...m.approval,
-                              status: 'blocked',
-                              resultMessage: reason,
-                            },
-                          }
-                        : m
-                    ),
-                    activeTask: { ...prev.activeTask, requiresReview: false },
-                  }));
-                  pushToast(`${approval.integrationName} write blocked`, reason);
-                  pushNotification(`Blocked write to ${approval.integrationName}`, {
-                    targetView: 'integrations',
-                    settingKey: 'reviewApprovals',
-                  });
-                  return;
-                }
-
-                const fullBodyText =
-                  typeof approval.toolArguments?.markdown_text === 'string'
-                    ? approval.toolArguments.markdown_text
-                    : typeof approval.toolArguments?.text === 'string'
-                    ? approval.toolArguments.text
-                    : typeof approval.toolArguments?.content === 'string'
-                    ? approval.toolArguments.content
-                    : approval.payloadPreview;
-
-                void fetch(`/api/integrations/${approval.integrationId}/action`, {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    ...(supabaseToken
-                      ? { Authorization: `Bearer ${supabaseToken}` }
-                      : {}),
-                  },
-                  body: JSON.stringify({
-                    operation: 'write',
-                    confirmed: true,
-                    toolSlug: approval.toolSlug,
-                    arguments: approval.toolArguments ?? {},
-                    text: fullBodyText,
-                  }),
-                })
-                  .then(async (r) => {
-                    const body = (await r.json().catch(() => null)) as {
-                      ok?: boolean;
-                      resultUrl?: string | null;
-                      toolSlug?: string;
-                      error?: string;
-                    } | null;
-                    if (r.ok && body?.ok) {
-                      updateTabSession(targetTabId, (prev) => ({
-                        ...prev,
-                        sessionDirty: true,
-                        messages: prev.messages.map((m) =>
-                          m.id === msgId && m.approval
-                            ? {
-                                ...m,
-                                approval: {
-                                  ...m.approval,
-                                  status: 'approved',
-                                  resultUrl: body.resultUrl ?? undefined,
-                                  resultMessage: `Dispatched to ${approval.integrationName} (${body.toolSlug || approval.toolSlug || 'Composio'})`,
-                                },
-                              }
-                            : m
-                        ),
-                        activeTask: { ...prev.activeTask, requiresReview: false },
-                      }));
-                      pushToast(
-                        `Dispatched to ${approval.integrationName}`,
-                        body.resultUrl
-                          ? `Created live item: ${body.resultUrl}`
-                          : 'Live write action executed'
-                      );
-                      pushNotification(`Dispatched action to ${approval.integrationName}`, {
-                        targetView: 'tasks',
-                        settingKey: 'reviewApprovals',
-                      });
-                    } else {
-                      const errText = body?.error || `HTTP ${r.status}`;
-                      updateTabSession(targetTabId, (prev) => ({
-                        ...prev,
-                        sessionDirty: true,
-                        messages: prev.messages.map((m) =>
-                          m.id === msgId && m.approval
-                            ? {
-                                ...m,
-                                approval: {
-                                  ...m.approval,
-                                  status: 'blocked',
-                                  resultMessage: `Blocked: ${errText}`,
-                                },
-                              }
-                            : m
-                        ),
-                        activeTask: { ...prev.activeTask, requiresReview: false },
-                      }));
-                      pushToast(`${approval.integrationName} write blocked`, errText);
-                    }
-                  })
-                  .catch(() => {
-                    updateTabSession(targetTabId, (prev) => ({
-                      ...prev,
-                      messages: prev.messages.map((m) =>
-                        m.id === msgId && m.approval
-                          ? {
-                              ...m,
-                              approval: {
-                                ...m.approval,
-                                status: 'blocked',
-                                resultMessage: `Blocked: Unable to reach ${approval.integrationName} integration endpoint.`,
-                              },
-                            }
-                          : m
-                      ),
-                    }));
-                    pushToast(`Unable to dispatch to ${approval.integrationName}`);
-                  });
+                void dispatchApprovalMessage(activeTabId, msgId);
+              }}
+              onReviewAction={(msgId) => {
+                setReviewApprovalMsgId(msgId);
+                setShowReviewModal(true);
               }}
               onSkipAction={(msgId) => {
                 updateTabSession(activeTabId, (prev) => ({
@@ -2366,14 +2803,6 @@ export default function App() {
                   rightPaneMode: 'artifact',
                 }));
               }}
-              rightPaneMode={rightPaneMode}
-              onChangeRightPaneMode={(mode) =>
-                updateTabSession(activeTabId, (prev) => ({
-                  ...prev,
-                  rightPaneMode: mode,
-                  canvasMode: mode === 'artifact',
-                }))
-              }
               onUpdateArtifact={(updated) => {
                 updateTabSession(activeTabId, (prev) => ({
                   ...prev,
@@ -2387,6 +2816,12 @@ export default function App() {
               }}
               isRevisingArtifact={isRevisingArtifact}
               onSaveArtifactToLibrary={handleSaveArtifactToLibrary}
+              onShareArtifact={(artifact, target) =>
+                handleShareTaskOrArtifact(artifact, target)
+              }
+              onShareCurrentTask={() =>
+                handleShareTaskOrArtifact(activeArtifact, 'Workspace link')
+              }
               onOpenIntegrations={() => navigateToView('integrations')}
               onScheduleFromTask={(title, prompt) => {
                 setScheduleDraftTitle(title);
@@ -2394,7 +2829,6 @@ export default function App() {
                 setShowCreateScheduleModal(true);
               }}
               onOpenSourceFile={handleOpenSourceFile}
-              onReviewBeforeSending={() => setShowReviewModal(true)}
               onNewChat={handleNewTask}
               libraryFiles={libraryFiles}
               integrations={integrations}
@@ -2417,6 +2851,7 @@ export default function App() {
             <AutomationsView
               schedules={schedules}
               automations={automations}
+              runHistory={schedulerRunHistory}
               onToggleSchedule={(id) => {
                 setSchedules((prev) => toggleScheduleInList(prev, id));
               }}
@@ -2446,6 +2881,7 @@ export default function App() {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
+                    ruleId: rule.id,
                     trigger: rule.trigger,
                     action: rule.action,
                     fileName: sampleFile?.name,
@@ -2474,13 +2910,6 @@ export default function App() {
                 setShowCreateScheduleModal(true);
               }}
               onOpenAddAutomation={() => setShowAddAutomationModal(true)}
-              activeTask={activeTask}
-              profile={profileSettings}
-              isRunning={isRunning}
-              isPaused={isPaused}
-              onTogglePause={handleTogglePause}
-              onStopRun={handleStopRun}
-              onReviewBeforeSending={() => setShowReviewModal(true)}
             />
           )}
 
@@ -2499,6 +2928,7 @@ export default function App() {
               }}
               onUploadFiles={handleUploadLibraryFiles}
               onRemoveFile={(id) => {
+                void deleteLibraryFilePayload(id);
                 setLibraryFiles((prev) => prev.filter((f) => f.id !== id));
                 pushToast('Removed file from Library');
               }}
@@ -2533,7 +2963,29 @@ export default function App() {
               activeTab={settingsTab}
               onSelectTab={setSettingsTab}
               privacy={privacySettings}
-              onUpdatePrivacy={setPrivacySettings}
+              onUpdatePrivacy={(nextPrivacy) => {
+                setPrivacySettings(nextPrivacy);
+                if (nextPrivacy.dataRetention !== privacySettings.dataRetention) {
+                  const pruned = pruneExpiredWorkspaceData({
+                    recentTasks,
+                    notifications,
+                    retention: nextPrivacy.dataRetention,
+                  });
+                  if (pruned.prunedTasksCount > 0) {
+                    setRecentTasks(pruned.recentTasks);
+                  }
+                  if (pruned.prunedNotificationsCount > 0) {
+                    setNotifications(pruned.notifications);
+                  }
+                  const totalPruned = pruned.prunedTasksCount + pruned.prunedNotificationsCount;
+                  if (totalPruned > 0) {
+                    pushToast(
+                      'Retention policy applied',
+                      `Removed ${totalPruned} expired ${totalPruned === 1 ? 'item' : 'items'}`
+                    );
+                  }
+                }
+              }}
               profile={profileSettings}
               onUpdateProfile={setProfileSettings}
               preferences={preferenceSettings}
@@ -2593,72 +3045,62 @@ export default function App() {
       </div>
 
       {/* Modals */}
-      {showReviewModal && (
-        <ReviewModal
-          task={activeTask}
-          onClose={() => setShowReviewModal(false)}
-          onApprove={(editedMessage) => {
-            clearTabTimers(activeTabId);
-            const pendingApprovalMsg = [...messages]
-              .reverse()
-              .find((m) => m.approval?.status === 'pending');
+      {showReviewModal && (() => {
+        const pendingApprovalMsg =
+          (reviewApprovalMsgId
+            ? messages.find(
+                (m) => m.id === reviewApprovalMsgId && m.approval?.status === 'pending'
+              )
+            : undefined) ??
+          [...messages].reverse().find((m) => m.approval?.status === 'pending');
 
-            if (pendingApprovalMsg?.approval) {
-              const appItem = integrations.find(
-                (i) => i.id === pendingApprovalMsg.approval!.integrationId
-              );
-              const isConnected = Boolean(
-                integrationsStatus?.composioConfigured && appItem?.connected
-              );
-              if (!isConnected) {
-                const reason = `Blocked: ${pendingApprovalMsg.approval.integrationName} is not connected in Integrations.`;
-                updateTabSession(activeTabId, (prev) => ({
-                  ...prev,
-                  messages: prev.messages.map((m) =>
-                    m.id === pendingApprovalMsg.id && m.approval
-                      ? {
-                          ...m,
-                          approval: {
-                            ...m.approval,
-                            status: 'blocked',
-                            resultMessage: reason,
-                          },
-                        }
-                      : m
-                  ),
-                  activeTask: {
-                    ...prev.activeTask,
-                    requiresReview: false,
-                    reviewSummary: editedMessage,
-                  },
-                }));
-                setShowReviewModal(false);
-                pushToast('Action blocked', reason);
-                return;
+        const closeReviewModal = () => {
+          setShowReviewModal(false);
+          setReviewApprovalMsgId(null);
+        };
+
+        return (
+          <ReviewModal
+            task={activeTask}
+            pendingApproval={pendingApprovalMsg?.approval ?? null}
+            onClose={closeReviewModal}
+            onApprove={async (editedMessage) => {
+              clearTabTimers(activeTabId);
+              if (pendingApprovalMsg) {
+                const outcome = await dispatchApprovalMessage(
+                  activeTabId,
+                  pendingApprovalMsg.id,
+                  editedMessage
+                );
+                if (outcome.ok) {
+                  closeReviewModal();
+                }
+                return outcome;
               }
-            }
 
-            updateTabSession(activeTabId, (prev) => ({
-              ...prev,
-              activeTask: {
-                ...prev.activeTask,
-                requiresReview: false,
-                reviewSummary: editedMessage,
-                steps: prev.activeTask.steps.map((s) => ({
-                  ...s,
-                  status: 'completed',
-                  subSteps: s.subSteps?.map((sub) => ({
-                    ...sub,
+              updateTabSession(activeTabId, (prev) => ({
+                ...prev,
+                activeTask: {
+                  ...prev.activeTask,
+                  requiresReview: false,
+                  reviewSummary: editedMessage,
+                  steps: prev.activeTask.steps.map((s) => ({
+                    ...s,
                     status: 'completed',
+                    subSteps: s.subSteps?.map((sub) => ({
+                      ...sub,
+                      status: 'completed',
+                    })),
                   })),
-                })),
-              },
-            }));
-            setShowReviewModal(false);
-            pushToast('Review confirmed', activeTask.title);
-          }}
-        />
-      )}
+                },
+              }));
+              closeReviewModal();
+              pushToast('Review confirmed', activeTask.title);
+              return { ok: true };
+            }}
+          />
+        );
+      })()}
 
       {previewFile && (
         <FilePreviewModal
@@ -2673,6 +3115,7 @@ export default function App() {
             navigateToView('tasks');
           }}
           onRemove={(id) => {
+            void deleteLibraryFilePayload(id);
             setLibraryFiles((prev) => prev.filter((f) => f.id !== id));
             pushToast('Removed file from Library');
           }}
@@ -2693,6 +3136,17 @@ export default function App() {
                 i.id === id ? { ...i, connected, lastSynced } : i
               )
             );
+            const targetName =
+              integrations.find((i) => i.id === id)?.name || managedIntegration.name;
+            pushNotification(
+              connected
+                ? `Connected ${targetName} integration`
+                : `Disconnected ${targetName} integration`,
+              {
+                targetView: 'integrations',
+                settingKey: 'integrationAlerts',
+              }
+            );
           }}
           onClose={() => setManagedIntegration(null)}
           onToggle={(id) => {
@@ -2702,6 +3156,15 @@ export default function App() {
               wasConnected
                 ? `Disconnected ${managedIntegration.name}`
                 : `Connected ${managedIntegration.name}`
+            );
+            pushNotification(
+              wasConnected
+                ? `Disconnected ${managedIntegration.name}`
+                : `Connected ${managedIntegration.name}`,
+              {
+                targetView: 'integrations',
+                settingKey: 'integrationAlerts',
+              }
             );
           }}
           onSyncNow={(item) => {
@@ -2717,6 +3180,10 @@ export default function App() {
               )
             );
             pushToast(`Synced ${item.name}`);
+            pushNotification(`Synced ${item.name} connector`, {
+              targetView: 'integrations',
+              settingKey: 'integrationAlerts',
+            });
           }}
         />
       )}

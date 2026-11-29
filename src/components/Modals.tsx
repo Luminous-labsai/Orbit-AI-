@@ -22,6 +22,7 @@ import {
 import { extractEmailsFromResult, ParsedReadTestOutcome } from '../utils/emailFormatter';
 import {
   ActiveWorkspaceTask,
+  InlineApprovalRequest,
   IntegrationItem,
   LibraryFile,
   OrbitView,
@@ -36,6 +37,7 @@ import {
   pickToolForIntegration,
 } from '../utils/composio';
 import { IntegrationBrandIcon, LibraryFileBadge } from './OrbitIcons';
+import { computeNextRunAt, formatNextRunLabel } from '../utils/schedulerEngine';
 
 export interface IntegrationsBackendStatus {
   composioConfigured: boolean;
@@ -101,38 +103,91 @@ function ModalShell({ title, subtitle, onClose, children }: ModalShellProps) {
 
 export function ReviewModal({
   task,
+  pendingApproval,
   onClose,
   onApprove,
 }: {
   task: ActiveWorkspaceTask;
+  pendingApproval?: InlineApprovalRequest | null;
   onClose: () => void;
-  onApprove: (editedMessage: string) => void;
+  onApprove: (editedMessage: string) => Promise<{ ok: boolean; error?: string } | void> | void;
 }) {
-  const [draft, setDraft] = useState(task.reviewSummary);
+  const initialDraft =
+    (typeof pendingApproval?.toolArguments?.markdown_text === 'string' &&
+      pendingApproval.toolArguments.markdown_text) ||
+    (typeof pendingApproval?.toolArguments?.text === 'string' &&
+      pendingApproval.toolArguments.text) ||
+    (typeof pendingApproval?.toolArguments?.content === 'string' &&
+      pendingApproval.toolArguments.content) ||
+    pendingApproval?.payloadPreview ||
+    task.reviewSummary;
+  const [draft, setDraft] = useState(initialDraft);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [dispatchError, setDispatchError] = useState<string | null>(null);
+
+  const handleConfirm = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    setDispatchError(null);
+    try {
+      const result = await onApprove(draft);
+      if (result && result.ok === false) {
+        setDispatchError(result.error || 'Failed to dispatch external action.');
+      }
+    } catch (err) {
+      setDispatchError(
+        err instanceof Error ? err.message : 'Unable to complete external action.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   return (
     <ModalShell
-      title="Review before sending"
-      subtitle={`${task.title} • ${task.sourcesCount} sources`}
+      title={pendingApproval ? `Review: ${pendingApproval.actionTitle}` : 'Review before sending'}
+      subtitle={
+        pendingApproval
+          ? `${pendingApproval.integrationName} · ${task.title}`
+          : `${task.title} • ${task.sourcesCount} sources`
+      }
       onClose={onClose}
     >
       <div className="rounded-xl border border-orbit-lavender-border bg-orbit-lavender-soft p-3.5">
         <div className="flex items-center gap-2 text-[12.5px] font-medium text-orbit-lavender-text">
           <ShieldCheck className="h-4 w-4 text-orbit-lavender-accent" />
-          <span>Confirmation required by your privacy settings</span>
+          <span>
+            {pendingApproval
+              ? `Ready to dispatch via ${pendingApproval.integrationName}${
+                  pendingApproval.toolSlug ? ` (${pendingApproval.toolSlug})` : ''
+                }`
+              : 'Confirmation required by your privacy settings'}
+          </span>
         </div>
       </div>
+
+      {dispatchError && (
+        <div
+          role="alert"
+          className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-[12.5px] text-rose-700 dark:text-rose-300"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{dispatchError}</span>
+        </div>
+      )}
 
       <div className="mt-4">
         <label
           htmlFor="review-dispatch-draft"
           className="block text-[12.5px] font-medium text-orbit-ink-secondary"
         >
-          Message & summary to dispatch
+          {pendingApproval
+            ? `Payload to send to ${pendingApproval.integrationName}`
+            : 'Message & summary to dispatch'}
         </label>
         <textarea
           id="review-dispatch-draft"
-          rows={4}
+          rows={5}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface p-3 text-[13.5px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
@@ -142,18 +197,24 @@ export function ReviewModal({
       <div className="mt-5 flex items-center justify-end gap-2.5">
         <button
           type="button"
+          disabled={isSubmitting}
           onClick={onClose}
-          className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+          className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar disabled:opacity-50"
         >
           Cancel
         </button>
         <button
           type="button"
-          onClick={() => onApprove(draft)}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+          disabled={isSubmitting || !draft.trim()}
+          onClick={() => void handleConfirm()}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <Check className="h-4 w-4" />
-          <span>Approve & send</span>
+          {isSubmitting ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Check className="h-4 w-4" />
+          )}
+          <span>{isSubmitting ? 'Dispatching...' : 'Approve & send'}</span>
         </button>
       </div>
     </ModalShell>
@@ -939,6 +1000,17 @@ export function CreateScheduleModal({
   const [prompt, setPrompt] = useState(initialPrompt);
   const [error, setError] = useState<string | null>(null);
 
+  const previewDate = computeNextRunAt(cadence.trim());
+  const previewLabel = formatNextRunLabel(previewDate, cadence.trim() || 'Every Monday, 9:00 AM');
+  const cadencePresets = [
+    'Every 1 minute',
+    'Every 15 minutes',
+    'Hourly',
+    'Every day, 9:00 AM',
+    'Every Monday, 9:00 AM',
+    'First day of month, 10:00 AM',
+  ];
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !cadence.trim()) {
@@ -952,7 +1024,7 @@ export function CreateScheduleModal({
   return (
     <ModalShell
       title="Create schedule"
-      subtitle="Set up a recurring task Orbit runs automatically."
+      subtitle="Set up a recurring task Orbit runs automatically in the background."
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -973,15 +1045,37 @@ export function CreateScheduleModal({
         </div>
 
         <div>
-          <label className="block text-[13px] font-medium text-orbit-ink-secondary">
-            Cadence
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+              Cadence
+            </label>
+            <span className="rounded-full bg-orbit-pill px-2.5 py-0.5 text-[11px] font-medium text-orbit-teal tabular-nums">
+              {previewLabel}
+            </span>
+          </div>
           <input
             type="text"
             value={cadence}
             onChange={(e) => setCadence(e.target.value)}
+            placeholder="e.g., Every 5 minutes or Every Monday, 9:00 AM"
             className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
           />
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {cadencePresets.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setCadence(preset)}
+                className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  cadence.trim().toLowerCase() === preset.toLowerCase()
+                    ? 'border-orbit-teal-border bg-orbit-teal-soft text-orbit-teal'
+                    : 'border-orbit-border bg-orbit-surface-soft text-orbit-muted hover:text-orbit-ink'
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div>
@@ -1049,6 +1143,13 @@ export function AddAutomationModal({
   const [action, setAction] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const triggerPresets = [
+    'When a file is added',
+    'When a task is shared',
+    'When a meeting ends',
+    'When a task is completed',
+  ];
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!trigger.trim() || !action.trim()) {
@@ -1062,7 +1163,7 @@ export function AddAutomationModal({
   return (
     <ModalShell
       title="Add automation"
-      subtitle="Define a trigger and the action Orbit should perform."
+      subtitle="Define an event trigger and the action Orbit runs automatically."
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -1076,6 +1177,22 @@ export function AddAutomationModal({
             onChange={(e) => setTrigger(e.target.value)}
             className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
           />
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {triggerPresets.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setTrigger(preset)}
+                className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  trigger.trim().toLowerCase() === preset.toLowerCase()
+                    ? 'border-orbit-teal-border bg-orbit-teal-soft text-orbit-teal'
+                    : 'border-orbit-border bg-orbit-surface-soft text-orbit-muted hover:text-orbit-ink'
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div>
@@ -1089,7 +1206,7 @@ export function AddAutomationModal({
               setAction(e.target.value);
               if (error) setError(null);
             }}
-            placeholder="e.g., extract action items to Slack"
+            placeholder="e.g., extract action items and owners"
             className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
           />
         </div>
@@ -1582,103 +1699,6 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
         >
           Got it
-        </button>
-      </div>
-    </ModalShell>
-  );
-}
-
-export function ConfirmSendModal({
-  prompt,
-  sources,
-  mode,
-  useTaskHistory,
-  responseTone,
-  isSteer = false,
-  onCancel,
-  onConfirm,
-}: {
-  prompt: string;
-  sources: string[];
-  mode: string;
-  useTaskHistory: boolean;
-  responseTone: string;
-  isSteer?: boolean;
-  onCancel: () => void;
-  onConfirm: (editedPrompt: string) => void;
-}) {
-  const [draft, setDraft] = useState(prompt);
-
-  return (
-    <ModalShell
-      title={isSteer ? 'Confirm steering instruction' : 'Confirm message before sending'}
-      subtitle="Review your prompt and attached context before sending to the AI."
-      onClose={onCancel}
-    >
-      <div className="rounded-xl border border-orbit-lavender-border bg-orbit-lavender-soft p-3.5">
-        <div className="flex items-center gap-2 text-[12.5px] font-medium text-orbit-lavender-text">
-          <ShieldCheck className="h-4 w-4 text-orbit-lavender-accent" />
-          <span>Ask before sending messages is enabled in Privacy & safety</span>
-        </div>
-        <div className="mt-1.5 flex flex-wrap gap-2 text-[11.5px] text-orbit-muted">
-          <span className="rounded-md bg-orbit-surface px-2 py-0.5 font-medium text-orbit-ink-secondary">
-            Mode: {mode}
-          </span>
-          <span className="rounded-md bg-orbit-surface px-2 py-0.5 font-medium text-orbit-ink-secondary">
-            Style: {responseTone}
-          </span>
-          <span className="rounded-md bg-orbit-surface px-2 py-0.5 font-medium text-orbit-ink-secondary">
-            Task history: {useTaskHistory ? 'Included' : 'Excluded'}
-          </span>
-        </div>
-      </div>
-
-      {sources.length > 0 && (
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {sources.map((src) => (
-            <span
-              key={src}
-              className="inline-flex items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface-soft px-2 py-0.5 text-[11.5px] font-medium text-orbit-ink-secondary"
-            >
-              <FileText className="h-3 w-3 text-orbit-teal" />
-              <span>@{src}</span>
-            </span>
-          ))}
-        </div>
-      )}
-
-      <div className="mt-4">
-        <label
-          htmlFor="confirm-send-prompt-input"
-          className="block text-[12.5px] font-medium text-orbit-ink-secondary"
-        >
-          Message to send
-        </label>
-        <textarea
-          id="confirm-send-prompt-input"
-          rows={4}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface p-3 text-[13.5px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
-        />
-      </div>
-
-      <div className="mt-5 flex items-center justify-end gap-2.5">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          disabled={!draft.trim()}
-          onClick={() => onConfirm(draft.trim())}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover disabled:opacity-50"
-        >
-          <Send className="h-3.5 w-3.5" />
-          <span>Confirm & send</span>
         </button>
       </div>
     </ModalShell>

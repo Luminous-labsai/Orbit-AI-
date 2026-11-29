@@ -9,13 +9,16 @@ import {
   LibraryFile,
   LibrarySortOption,
   OrbitView,
+  PrivacySettings,
   RecentTask,
   ScheduleItem,
   TabSessionState,
   ThemeMode,
+  WorkspaceNotification,
   WorkspaceTab,
 } from '../types/orbit';
 import { INITIAL_ACTIVE_TASK } from '../data/orbitSeed';
+import { computeNextRunAt, formatNextRunLabel } from './schedulerEngine';
 
 export function filterLibraryFiles(
   files: LibraryFile[],
@@ -106,19 +109,22 @@ export function createScheduleItem(
   title: string,
   cadence: string,
   iconType: ScheduleItem['iconType'],
-  prompt?: string
+  prompt?: string,
+  now: Date = new Date()
 ): ScheduleItem {
   const trimmedTitle = title.trim();
   const trimmedCadence = cadence.trim();
   if (!trimmedTitle || !trimmedCadence) {
     throw new Error('Schedule title and cadence are required.');
   }
-  const derivedNext = trimmedCadence.replace(/^every\s+/i, '').trim();
+  const nextDate = computeNextRunAt(trimmedCadence, now);
+  const nextRunAt = nextDate ? nextDate.toISOString() : undefined;
   return {
     id: `sched-${Date.now()}`,
     title: trimmedTitle,
     cadence: trimmedCadence,
-    nextRun: `Next: ${derivedNext.charAt(0).toUpperCase()}${derivedNext.slice(1)}`,
+    nextRunAt,
+    nextRun: formatNextRunLabel(nextRunAt, trimmedCadence, now),
     enabled: true,
     iconType,
     prompt: prompt?.trim() || undefined,
@@ -411,3 +417,87 @@ export function applyThemePreference(
   }
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function getRetentionWindowMs(
+  retention: PrivacySettings['dataRetention']
+): number | null {
+  switch (retention) {
+    case '30 days':
+      return 30 * DAY_MS;
+    case '90 days':
+      return 90 * DAY_MS;
+    case '6 months':
+      return 182 * DAY_MS;
+    case '12 months':
+      return 365 * DAY_MS;
+    case 'Forever':
+    default:
+      return null;
+  }
+}
+
+export function parseWorkspaceItemTimestampMs(
+  iso?: string,
+  displayLabel?: string,
+  nowMs: number = Date.now()
+): number | null {
+  if (iso) {
+    const parsedIso = Date.parse(iso);
+    if (!Number.isNaN(parsedIso)) return parsedIso;
+  }
+  const label = (displayLabel || '').trim();
+  if (!label) return null;
+  const lower = label.toLowerCase();
+  if (lower === 'just now' || lower.startsWith('today')) {
+    return nowMs;
+  }
+  if (lower.startsWith('yesterday')) {
+    return nowMs - DAY_MS;
+  }
+  const datePart = label.replace(/,\s*\d{1,2}:\d{2}\s*(?:am|pm)$/i, '').trim();
+  const parsedLabel = Date.parse(datePart);
+  if (!Number.isNaN(parsedLabel)) return parsedLabel;
+  return null;
+}
+
+export function pruneExpiredWorkspaceData(params: {
+  recentTasks: RecentTask[];
+  notifications: WorkspaceNotification[];
+  retention: PrivacySettings['dataRetention'];
+  now?: number;
+}): {
+  recentTasks: RecentTask[];
+  notifications: WorkspaceNotification[];
+  prunedTasksCount: number;
+  prunedNotificationsCount: number;
+} {
+  const nowMs = params.now ?? Date.now();
+  const windowMs = getRetentionWindowMs(params.retention);
+  if (windowMs === null) {
+    return {
+      recentTasks: params.recentTasks,
+      notifications: params.notifications,
+      prunedTasksCount: 0,
+      prunedNotificationsCount: 0,
+    };
+  }
+  const cutoffMs = nowMs - windowMs;
+
+  const retainedTasks = params.recentTasks.filter((task) => {
+    const ts = parseWorkspaceItemTimestampMs(task.createdAtIso, task.updatedAt, nowMs);
+    return ts === null || ts >= cutoffMs;
+  });
+
+  const retainedNotifications = params.notifications.filter((notif) => {
+    const ts = parseWorkspaceItemTimestampMs(notif.timestampIso, notif.time, nowMs);
+    return ts === null || ts >= cutoffMs;
+  });
+
+  return {
+    recentTasks: retainedTasks,
+    notifications: retainedNotifications,
+    prunedTasksCount: params.recentTasks.length - retainedTasks.length,
+    prunedNotificationsCount: params.notifications.length - retainedNotifications.length,
+  };
+}

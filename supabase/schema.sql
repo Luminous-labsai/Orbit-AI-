@@ -48,6 +48,9 @@ create table if not exists public.orbit_library_files (
   location text not null default 'In workspace',
   size_label text not null default '0 KB',
   summary text,
+  mime_type text,
+  content text,
+  base64_data text,
   updated_at timestamptz not null default now(),
   primary key (user_id, id)
 );

@@ -134,7 +134,21 @@ export function saveWorkspaceToStorage(
     storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(snapshot));
     return true;
   } catch {
-    return false;
+    try {
+      if (!storage) return false;
+      const compact: PersistedWorkspaceSnapshot = {
+        ...snapshot,
+        libraryFiles: (snapshot.libraryFiles ?? []).map((f) => ({
+          ...f,
+          base64Data: undefined,
+          content: typeof f.content === 'string' ? f.content.slice(0, 8_000) : undefined,
+        })),
+      };
+      storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(compact));
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
