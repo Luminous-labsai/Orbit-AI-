@@ -140,11 +140,14 @@ export function ChatThread({
               )}
             </div>
 
-            {/* Collapsible Reasoning & Tool Calls */}
-            {(msg.reasoningSummary ||
-              msg.thoughtProcess ||
-              (msg.reasoningSteps && msg.reasoningSteps.length > 0) ||
-              (msg.toolCalls && msg.toolCalls.length > 0)) && (
+            {/* Collapsible Reasoning & Tool Calls (shown when tools ran, deep thinking occurred, or research/swarm is active) */}
+            {((msg.toolCalls && msg.toolCalls.length > 0) ||
+              Boolean(msg.thoughtProcess && msg.thoughtProcess.trim()) ||
+              msg.mode === 'research' ||
+              msg.mode === 'swarm' ||
+              (msg.isStreaming &&
+                msg.content.trim().length === 0 &&
+                (msg.reasoningSteps?.length ?? 0) > 0)) && (
               <div className="rounded-xl border border-orbit-border-soft bg-orbit-surface-soft">
                 <button
                   type="button"

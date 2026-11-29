@@ -516,9 +516,13 @@ export function TasksView({
           placeholder={
             isRunning
               ? 'Send a mid-run steering instruction to redirect Orbit...'
+              : canvasMode
+              ? compact
+                ? 'Ask Orbit to edit, expand, or refine what is in Canvas...'
+                : 'Describe what you want Orbit to create directly in Canvas...'
               : compact
-              ? 'Ask a follow-up, type @ to ground with files, or request a revision...'
-              : 'Describe a task, ask a question, or drop in files...'
+              ? 'Reply to Orbit, type @ for files or tools, or ask for Canvas...'
+              : 'Chat with Orbit, ask a question, or type @ for files & tools...'
           }
           className={`w-full resize-none border-0 bg-transparent text-[14.5px] leading-relaxed text-orbit-ink placeholder:text-orbit-faint focus:outline-none sm:text-[15px] ${
             compact ? 'min-h-[24px] sm:min-h-[44px]' : ''
@@ -724,7 +728,11 @@ export function TasksView({
               type="submit"
               className="inline-flex cursor-pointer items-center justify-center rounded-full bg-orbit-cta px-5 py-2 text-[13.5px] font-medium text-orbit-cta-text shadow-xs transition-all hover:bg-orbit-cta-hover active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink focus-visible:ring-offset-2 focus-visible:ring-offset-orbit-surface"
             >
-              {inConversation ? 'Send' : 'Run task'}
+              {canvasMode
+                ? inConversation
+                  ? 'Update Canvas'
+                  : 'Create in Canvas'
+                : 'Send'}
             </button>
           )}
         </div>

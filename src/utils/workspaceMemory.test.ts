@@ -116,7 +116,8 @@ test('parseSlidesFromMarkdown and buildUpdatedLiveArtifact extract Gemini slides
     mode: 'agent',
     attachedSources: [],
     privacy: INITIAL_PRIVACY_SETTINGS,
-  }).artifact;
+    canvasMode: true,
+  }).artifact!;
 
   const updated = buildUpdatedLiveArtifact({
     plannedArtifact: planned,
@@ -153,10 +154,11 @@ test('upsertRecentTaskFromSession prevents duplicate entries on follow-up turns 
     mode: 'research',
     attachedSources: ['Market research.xlsx'],
     privacy: INITIAL_PRIVACY_SETTINGS,
+    canvasMode: true,
   });
 
   const liveArtifact: ArtifactItem = {
-    ...planned.artifact,
+    ...planned.artifact!,
     title: 'Carbon Pricing Benchmarks',
     content: '# Carbon Pricing Benchmarks\n\nLive Gemini findings here.',
   };
@@ -223,12 +225,14 @@ test('upsertRecentTaskFromSession prevents duplicate entries on follow-up turns 
   assert.equal(restored.activeArtifact?.content, '# Carbon Pricing Benchmarks\n\nLive Gemini findings here.');
 });
 
-test('restoreSessionFromRecentTask preserves seeded task highlights without generic overwrite', () => {
+test('restoreSessionFromRecentTask preserves seeded task highlights without fabricating Canvas artifacts', () => {
   const seeded: RecentTask = INITIAL_RECENT_TASKS[0];
   const restored = restoreSessionFromRecentTask(seeded, INITIAL_PRIVACY_SETTINGS);
   assert.equal(restored.messages.length, 2);
   assert.ok(restored.messages[1].content.includes('6-week Q2 launch roadmap'));
   assert.ok(!restored.messages[1].content.includes('I completed an analysis for'));
+  assert.equal(restored.activeArtifact, seeded.artifact ?? null);
+  assert.equal(restored.rightPaneMode, seeded.artifact ? 'artifact' : 'activity');
 });
 
 test('resolveAttachedDocuments reads seeded library files from @ attachments and direct prompt mentions', () => {
@@ -597,6 +601,65 @@ test('buildGeminiRequestFromBody enables Google Search in swarm mode and URL con
   });
   assert.equal(req.shouldAttachSearchTool, true);
   assert.equal(req.shouldAttachUrlContext, true);
+});
+
+test('buildGeminiRequestFromBody adapts system prompt for casual conversation vs Canvas mode', () => {
+  const casual = buildGeminiRequestFromBody({
+    prompt: "Hey Orbit, how's it going?",
+    mode: 'agent',
+    history: [],
+    attachedDocuments: [],
+    attachedSources: [],
+    connectedApps: [],
+    webSearchEnabled: true,
+    matchedWriteAppId: null,
+    liveAppContext: '',
+    canvasRequested: false,
+  });
+  assert.ok(casual.systemInstruction.includes('casual conversation'));
+  assert.equal(casual.shouldAttachSearchTool, false);
+
+  const canvasTurn = buildGeminiRequestFromBody({
+    prompt: 'Draft a Q3 launch checklist',
+    mode: 'agent',
+    history: [],
+    attachedDocuments: [],
+    attachedSources: [],
+    connectedApps: [],
+    webSearchEnabled: true,
+    matchedWriteAppId: null,
+    liveAppContext: '',
+    canvasRequested: true,
+  });
+  assert.ok(canvasTurn.systemInstruction.includes('Canvas mode is active'));
+});
+
+test('buildUpdatedLiveArtifact keeps multi-heading documents and checklists as document instead of slides', () => {
+  const docPlanned: ArtifactItem = {
+    id: 'art-checklist',
+    title: 'Draft a 3-point Q3 launch checklist',
+    kind: 'document',
+    version: 1,
+    updatedAt: 'Generating...',
+    content: '',
+  };
+
+  const checklistMd = [
+    '### 1. Product & Design Readiness',
+    '- UI sign-off',
+    '### 2. QA & Connectors',
+    '- Verify integrations',
+    '### 3. Analytics & Telemetry',
+    '- Confirm error dashboards',
+  ].join('\n');
+
+  const updated = buildUpdatedLiveArtifact({
+    plannedArtifact: docPlanned,
+    liveText: checklistMd,
+    promptText: 'Draft a 3-point Q3 launch checklist',
+  });
+  assert.equal(updated.kind, 'document');
+  assert.equal(updated.slides, undefined);
 });
 
 

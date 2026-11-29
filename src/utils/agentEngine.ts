@@ -220,9 +220,65 @@ export function generateDynamicSwarmAgents(prompt: string): SwarmSubAgent[] {
   }));
 }
 
+export function isCasualConversationPrompt(prompt: string): boolean {
+  const clean = prompt.trim();
+  if (!clean) return true;
+  const lower = clean.toLowerCase();
+  if (clean.length > 120 || clean.includes('http://') || clean.includes('https://')) {
+    return false;
+  }
+  const hasTaskOrToolCue =
+    /\b(search|web|latest|news|current|price|pricing|weather|research|compare|benchmark|file|pdf|docx|xlsx|csv|slide|deck|table|code|script|typescript|javascript|python|sql|bash|html|svg|canvas|slack|gmail|email|google\s*docs?|notion|calendar|drive|summarize|analyze|audit|draft|write\s+a\s+|create\s+a\s+|build\s+a\s+)\b/i.test(
+      lower
+    );
+  if (hasTaskOrToolCue) return false;
+
+  return (
+    /^(?:thanks?|thank\s+you|thx|ok(?:ay)?|cool|nice|great|awesome|got\s+it|sounds\s+good|lol|haha|bye|goodbye)(?:[,\s]+orbit)?[!.,?\s]*$/i.test(
+      clean
+    ) ||
+    /^(?:hi+|hello+|hey+|yo+|sup|hiya|howdy|morning|afternoon|evening|good\s+(?:morning|afternoon|evening|night))(?:[,\s]+(?:orbit|there))?(?:[,!\s]+(?:how\s+are\s+you(?:\s+doing)?|what'?s\s+up|how'?s\s+(?:it|everything)\s+going|can\s+we\s+(?:just\s+)?chat|just\s+chatting|who\s+are\s+you|what\s+can\s+you\s+do|how'?s\s+your\s+day))?[?!.,\s]*$/i.test(
+      clean
+    ) ||
+    /^(?:how\s+are\s+you(?:\s+doing)?|what'?s\s+up|how'?s\s+(?:it|everything)\s+going|who\s+are\s+you|what\s+can\s+you\s+do|tell\s+me\s+(?:a\s+joke|about\s+yourself)|let'?s\s+(?:just\s+)?chat|can\s+we\s+(?:just\s+)?chat)(?:[,\s]+orbit)?[?!.\s]*$/i.test(
+      clean
+    )
+  );
+}
+
+export function shouldCreateCanvasArtifact(
+  prompt: string,
+  canvasMode = false
+): boolean {
+  if (canvasMode) return true;
+  const clean = prompt.trim();
+  if (!clean) return false;
+
+  return (
+    /\b(open|use|create|make|put|move|send|show|render|build|write|draft|save|edit|update|revise|start|generate|turn\s+(?:this|that|it))\b[^.!?\n]*\bcanvas\b/i.test(
+      clean
+    ) ||
+    /\b(?:in|on|to|into|with|using)\s+(?:the\s+|a\s+)?canvas\b/i.test(clean) ||
+    /\bcanvas\s+(?:mode|doc|document|view|workspace|page|for|with|this|that|it)\b/i.test(
+      clean
+    ) ||
+    /^\s*canvas\b/i.test(clean)
+  );
+}
+
+export function wantsImmediateCanvasSwitch(
+  prompt: string,
+  canvasMode = false
+): boolean {
+  if (canvasMode) return true;
+  const clean = prompt.trim();
+  if (!clean) return false;
+  return /\b(open|switch\s+to|use|launch)\s+(?:in\s+|the\s+|a\s+)?canvas\b/i.test(clean);
+}
+
 export interface PlannedAgentTurn {
   assistantMessage: ChatMessage;
-  artifact: ArtifactItem;
+  artifact?: ArtifactItem;
   activeTask: ActiveWorkspaceTask;
   recentTask: RecentTask;
 }
@@ -234,6 +290,7 @@ export function planAgentTurn(params: {
   privacy: PrivacySettings;
   existingArtifact?: ArtifactItem | null;
   responseTone?: 'Concise' | 'Balanced' | 'Detailed';
+  canvasMode?: boolean;
 }): PlannedAgentTurn {
   const cleanPrompt = params.prompt.trim();
   if (!cleanPrompt) {
@@ -242,6 +299,9 @@ export function planAgentTurn(params: {
 
   const lower = cleanPrompt.toLowerCase();
   const sources = params.attachedSources;
+  const createCanvas = shouldCreateCanvasArtifact(cleanPrompt, Boolean(params.canvasMode));
+  const isCasual =
+    isCasualConversationPrompt(cleanPrompt) && sources.length === 0 && !createCanvas;
 
   const wantsSlides =
     /\b(slide|slides|deck|presentation)\b/.test(lower);
@@ -269,95 +329,97 @@ export function planAgentTurn(params: {
   const artifactId = `artifact-${Date.now()}`;
   const version = (params.existingArtifact?.version ?? 0) + 1;
 
-  let artifact: ArtifactItem;
-  if (wantsSlides) {
-    artifact = {
-      id: artifactId,
-      title: shortTitle,
-      kind: 'slides',
-      version,
-      updatedAt: 'Just now',
-      content: `# ${shortTitle}\n\nExecutive presentation generated from ${sources.join(', ')}.`,
-      slides: [
-        {
-          id: 'slide-1',
-          kicker: '01 · Executive Overview',
-          title: shortTitle,
-          bullets: [
-            sources.length > 0
-              ? `Grounded in ${sources[0]} and workspace context`
-              : 'Drafted directly from your workspace prompt',
-            'Aligned on Q2 timeline, owner responsibilities, and measurable KPIs',
-            'Ready for async team review or live walkthrough',
-          ],
-          note: 'Open with the primary decision required from leadership.',
-        },
-        {
-          id: 'slide-2',
-          kicker: '02 · Key Findings',
-          title: 'What the workspace data shows',
-          bullets: [
-            'Top 3 workflow bottlenecks identified across customer notes',
-            'Automated weekly digests reduce manual status check-ins by 35%',
-            'Privacy confirmation gates keep external dispatches auditable',
-          ],
-        },
-        {
-          id: 'slide-3',
-          kicker: '03 · Action Plan',
-          title: 'Next 14 days',
-          bullets: [
-            'Finalize asset kit and circulate draft summary in Slack',
-            'Enable automated Monday research brief for stakeholders',
-            'Review adoption metrics at the upcoming weekly check-in',
-          ],
-        },
-      ],
-    };
-  } else if (wantsTable) {
-    artifact = {
-      id: artifactId,
-      title: `Comparison: ${shortTitle}`,
-      kind: 'table',
-      version,
-      updatedAt: 'Just now',
-      content: `## Comparison Matrix\n\n| Dimension | Orbit Workspace | Baseline Tool | Priority |\n| --- | --- | --- | --- |\n| Pre-send Review | Built-in approval gate | Manual copy-paste | High |\n| Library Grounding | Native PDF, DOCX, XLSX | File upload per chat | High |\n| Scheduled Digests | Automated cron & triggers | None | Medium |`,
-      tableData: {
-        headers: ['Dimension', 'Orbit Workspace', 'Baseline Tool', 'Priority'],
-        rows: [
-          ['Pre-send Review', 'Built-in approval gate', 'Manual copy-paste', 'High'],
-          ['Library Grounding', 'Native PDF, DOCX, XLSX', 'File upload per chat', 'High'],
-          ['Scheduled Digests', 'Automated triggers & digests', 'Manual reminders', 'Medium'],
-          ['Workspace Connectors', 'Drive, Slack, Web search', 'Limited webhooks', 'High'],
+  let artifact: ArtifactItem | undefined;
+  if (createCanvas) {
+    if (wantsSlides) {
+      artifact = {
+        id: artifactId,
+        title: shortTitle,
+        kind: 'slides',
+        version,
+        updatedAt: 'Just now',
+        content: `# ${shortTitle}\n\nExecutive presentation generated from ${sources.join(', ')}.`,
+        slides: [
+          {
+            id: 'slide-1',
+            kicker: '01 · Executive Overview',
+            title: shortTitle,
+            bullets: [
+              sources.length > 0
+                ? `Grounded in ${sources[0]} and workspace context`
+                : 'Drafted directly from your workspace prompt',
+              'Aligned on Q2 timeline, owner responsibilities, and measurable KPIs',
+              'Ready for async team review or live walkthrough',
+            ],
+            note: 'Open with the primary decision required from leadership.',
+          },
+          {
+            id: 'slide-2',
+            kicker: '02 · Key Findings',
+            title: 'What the workspace data shows',
+            bullets: [
+              'Top 3 workflow bottlenecks identified across customer notes',
+              'Automated weekly digests reduce manual status check-ins by 35%',
+              'Privacy confirmation gates keep external dispatches auditable',
+            ],
+          },
+          {
+            id: 'slide-3',
+            kicker: '03 · Action Plan',
+            title: 'Next 14 days',
+            bullets: [
+              'Finalize asset kit and circulate draft summary in Slack',
+              'Enable automated Monday research brief for stakeholders',
+              'Review adoption metrics at the upcoming weekly check-in',
+            ],
+          },
         ],
-      },
-    };
-  } else if (wantsCode) {
-    artifact = {
-      id: artifactId,
-      title: `Script: ${shortTitle}`,
-      kind: 'code',
-      version,
-      updatedAt: 'Just now',
-      content: `\`\`\`typescript\n// Orbit workflow automation handler\nexport async function runOrbitDigest(sources: string[]) {\n  const findings = await Promise.all(\n    sources.map((src) => analyzeWorkspaceSource(src))\n  );\n  return {\n    generatedAt: new Date().toISOString(),\n    highlights: findings.slice(0, 3),\n    requiresApproval: true,\n  };\n}\n\`\`\``,
-    };
-  } else {
-    artifact = {
-      id: artifactId,
-      title: shortTitle,
-      kind: 'document',
-      version,
-      updatedAt: 'Just now',
-      content: `## Executive Summary\n\n${
-        sources.length > 0
-          ? `Orbit analyzed **${sources.join(', ')}** in response to "${cleanPrompt}".`
-          : `Orbit drafted a workspace response for "${cleanPrompt}".`
-      }\n\n### Key Findings\n- **Primary objective**: Structure clear, actionable steps for the requested deliverable.\n${
-        sources.length > 0
-          ? `- **Alignment check**: Cross-referenced goals against **${sources[0]}**.\n`
-          : ''
-      }- **Risk & privacy**: External actions remain gated behind workspace approval policies.\n\n### Recommended Next Steps\n- Review the draft highlights below and confirm recipients.\n- Convert recurring follow-ups into an Orbit Schedule so updates run automatically.\n- Save finalized notes back to your workspace Library.`,
-    };
+      };
+    } else if (wantsTable) {
+      artifact = {
+        id: artifactId,
+        title: `Comparison: ${shortTitle}`,
+        kind: 'table',
+        version,
+        updatedAt: 'Just now',
+        content: `## Comparison Matrix\n\n| Dimension | Orbit Workspace | Baseline Tool | Priority |\n| --- | --- | --- | --- |\n| Pre-send Review | Built-in approval gate | Manual copy-paste | High |\n| Library Grounding | Native PDF, DOCX, XLSX | File upload per chat | High |\n| Scheduled Digests | Automated cron & triggers | None | Medium |`,
+        tableData: {
+          headers: ['Dimension', 'Orbit Workspace', 'Baseline Tool', 'Priority'],
+          rows: [
+            ['Pre-send Review', 'Built-in approval gate', 'Manual copy-paste', 'High'],
+            ['Library Grounding', 'Native PDF, DOCX, XLSX', 'File upload per chat', 'High'],
+            ['Scheduled Digests', 'Automated triggers & digests', 'Manual reminders', 'Medium'],
+            ['Workspace Connectors', 'Drive, Slack, Web search', 'Limited webhooks', 'High'],
+          ],
+        },
+      };
+    } else if (wantsCode) {
+      artifact = {
+        id: artifactId,
+        title: `Script: ${shortTitle}`,
+        kind: 'code',
+        version,
+        updatedAt: 'Just now',
+        content: `\`\`\`typescript\n// Orbit workflow automation handler\nexport async function runOrbitDigest(sources: string[]) {\n  const findings = await Promise.all(\n    sources.map((src) => analyzeWorkspaceSource(src))\n  );\n  return {\n    generatedAt: new Date().toISOString(),\n    highlights: findings.slice(0, 3),\n    requiresApproval: true,\n  };\n}\n\`\`\``,
+      };
+    } else {
+      artifact = {
+        id: artifactId,
+        title: shortTitle,
+        kind: 'document',
+        version,
+        updatedAt: 'Just now',
+        content: `## Executive Summary\n\n${
+          sources.length > 0
+            ? `Orbit analyzed **${sources.join(', ')}** in response to "${cleanPrompt}".`
+            : `Orbit drafted a workspace response for "${cleanPrompt}".`
+        }\n\n### Key Findings\n- **Primary objective**: Structure clear, actionable steps for the requested deliverable.\n${
+          sources.length > 0
+            ? `- **Alignment check**: Cross-referenced goals against **${sources[0]}**.\n`
+            : ''
+        }- **Risk & privacy**: External actions remain gated behind workspace approval policies.\n\n### Recommended Next Steps\n- Review the draft highlights below and confirm recipients.\n- Convert recurring follow-ups into an Orbit Schedule so updates run automatically.\n- Save finalized notes back to your workspace Library.`,
+      };
+    }
   }
 
   const toolCalls: ToolCallItem[] =
@@ -389,41 +451,46 @@ export function planAgentTurn(params: {
         ? '~/orbit-workspace/scripts/digest.ts'
         : sources.length > 0
         ? `orbit://library/${sources[0]}`
-        : 'orbit://workspace/draft',
+        : 'orbit://workspace/chat',
     lines: [
       `> Query: ${cleanPrompt}`,
       `> Mode: ${params.mode === 'agent' ? 'Autonomous Agent' : params.mode === 'research' ? 'Deep Research' : params.mode === 'swarm' ? 'Specialist Swarm' : 'Fast'}`,
       `> Attached sources (${sources.length}): ${sources.length > 0 ? sources.join(' | ') : 'None'}`,
-      `> Artifact ready: ${artifact.title} (${artifact.kind} v${artifact.version})`,
+      artifact
+        ? `> Artifact ready: ${artifact.title} (${artifact.kind} v${artifact.version})`
+        : '> Output mode: Conversational chat',
     ],
   };
 
   const tone = params.responseTone ?? 'Balanced';
-  const responseText =
-    tone === 'Concise'
+  const responseText = isCasual
+    ? /thanks?|thank\s+you|thx/i.test(lower)
+      ? "You're welcome! Let me know whenever you want to chat through an idea, inspect workspace files, or work on something in Canvas."
+      : /bye|goodbye/i.test(lower)
+      ? 'Catch you later! Feel free to jump back in whenever you need a hand.'
+      : "Hey! Doing great — happy to just chat, brainstorm, or jump into research, workspace files, connected apps, or Canvas whenever you need. What's on your mind?"
+    : !artifact
+    ? tone === 'Concise'
       ? [
           sources.length > 0
             ? `Completed **${cleanPrompt}** using ${sources
                 .map((s, idx) => `[${idx + 1}] ${s}`)
                 .join(', ')}.`
             : `Prepared concise draft for **${cleanPrompt}**.`,
-          `- **Deliverable**: Opened **${artifact.title}** in Canvas.`,
           needsExternalApproval
             ? '- **Action needed**: Approve dispatch below before sharing externally.'
-            : '- **Next**: Ask a follow-up to refine.',
+            : '- **Next**: Ask a follow-up to refine or enable **Canvas** if you want an editable workspace doc.',
         ].join('\n')
       : [
           sources.length > 0
-            ? `I completed an analysis for **${cleanPrompt}** using ${sources
+            ? `I looked through ${sources
                 .map((s, idx) => `[${idx + 1}] ${s}`)
-                .join(', ')}.`
-            : `I prepared a draft response for **${cleanPrompt}**.`,
+                .join(', ')} for **${cleanPrompt}**.`
+            : `Here is a draft response for **${cleanPrompt}**.`,
           '',
-          '### Key Takeaways',
           sources.length > 0
-            ? `- **Grounded synthesis**: Cross-checked priorities against **${sources[0]}** and verified alignment across open workspace items.`
-            : '- **Structured draft**: Organized key takeaways directly from your prompt without external tool calls.',
-          `- **Deliverable created**: Opened **${artifact.title}** in the right-hand **Artifact** pane so you can inspect, edit, or export it directly.`,
+            ? `- **Grounded check**: Cross-referenced details directly from **${sources[0]}**.`
+            : '- **Ready in chat**: Let me know if you want to refine any part of this or move it into **Canvas**.',
           ...(tone === 'Detailed'
             ? [
                 `- **Execution context**: Processed in **${params.mode}** mode${
@@ -433,42 +500,85 @@ export function planAgentTurn(params: {
                 }.`,
               ]
             : []),
-          `- **Recommended action**: ${
-            needsExternalApproval
-              ? 'Approve the dispatch request below if you want Orbit to share this update externally.'
-              : 'Ask a follow-up below to refine any section or schedule this workflow.'
-          }`,
-        ].join('\n');
+          ...(needsExternalApproval
+            ? ['- **Approval needed**: Confirm the dispatch card below before Orbit sends anything externally.']
+            : []),
+        ].join('\n')
+    : tone === 'Concise'
+    ? [
+        sources.length > 0
+          ? `Completed **${cleanPrompt}** using ${sources
+              .map((s, idx) => `[${idx + 1}] ${s}`)
+              .join(', ')}.`
+          : `Prepared concise draft for **${cleanPrompt}**.`,
+        `- **Deliverable**: Opened **${artifact.title}** in Canvas.`,
+        needsExternalApproval
+          ? '- **Action needed**: Approve dispatch below before sharing externally.'
+          : '- **Next**: Ask a follow-up to refine.',
+      ].join('\n')
+    : [
+        sources.length > 0
+          ? `I completed an analysis for **${cleanPrompt}** using ${sources
+              .map((s, idx) => `[${idx + 1}] ${s}`)
+              .join(', ')}.`
+          : `I prepared a draft response for **${cleanPrompt}**.`,
+        '',
+        '### Key Takeaways',
+        sources.length > 0
+          ? `- **Grounded synthesis**: Cross-checked priorities against **${sources[0]}** and verified alignment across open workspace items.`
+          : '- **Structured draft**: Organized key takeaways directly from your prompt without external tool calls.',
+        `- **Deliverable created**: Opened **${artifact.title}** in **Canvas** so you can inspect, edit, or export it directly.`,
+        ...(tone === 'Detailed'
+          ? [
+              `- **Execution context**: Processed in **${params.mode}** mode${
+                params.privacy.useTaskHistory
+                  ? ' with workspace task history enabled'
+                  : ' with prior task history excluded'
+              }.`,
+            ]
+          : []),
+        `- **Recommended action**: ${
+          needsExternalApproval
+            ? 'Approve the dispatch request below if you want Orbit to share this update externally.'
+            : 'Ask a follow-up below to refine any section or schedule this workflow.'
+        }`,
+      ].join('\n');
 
   const swarmAgents: SwarmSubAgent[] | undefined =
     params.mode === 'swarm'
       ? generateDynamicSwarmAgents(cleanPrompt)
       : undefined;
 
-  const reasoningSteps: ReasoningStep[] = [
-    {
-      id: 'rs-offline-1',
-      label: 'Prompt & mode parsing',
-      detail: `${params.mode} mode (offline preview — configure GEMINI_API_KEY for live reasoning)`,
-      status: 'completed',
-    },
-    ...(sources.length > 0
-      ? [
-          {
-            id: 'rs-offline-2',
-            label: 'Workspace file grounding',
-            detail: sources.join(', '),
-            status: 'completed' as const,
-          },
-        ]
-      : []),
-    {
-      id: 'rs-offline-3',
-      label: 'Canvas artifact generation',
-      detail: `${artifact.kind} v${artifact.version}`,
-      status: 'completed',
-    },
-  ];
+  const reasoningSteps: ReasoningStep[] = isCasual
+    ? []
+    : [
+        {
+          id: 'rs-offline-1',
+          label: 'Prompt & mode parsing',
+          detail: `${params.mode} mode (offline preview — configure GEMINI_API_KEY for live reasoning)`,
+          status: 'completed',
+        },
+        ...(sources.length > 0
+          ? [
+              {
+                id: 'rs-offline-2',
+                label: 'Workspace file grounding',
+                detail: sources.join(', '),
+                status: 'completed' as const,
+              },
+            ]
+          : []),
+        ...(artifact
+          ? [
+              {
+                id: 'rs-offline-3',
+                label: 'Canvas artifact generation',
+                detail: `${artifact.kind} v${artifact.version}`,
+                status: 'completed' as const,
+              },
+            ]
+          : []),
+      ];
 
   const assistantMessage: ChatMessage = {
     id: `msg-assistant-${Date.now()}`,
@@ -476,15 +586,17 @@ export function planAgentTurn(params: {
     content: responseText,
     timestamp: 'Just now',
     mode: params.mode,
-    reasoningSummary: `Offline workspace preview (${params.mode} mode)${
-      sources.length > 0 ? ` with ${sources.length} attached source(s)` : ' with 0 attached sources'
-    }.`,
-    reasoningSteps,
-    thinkingSeconds: 1,
+    reasoningSummary: isCasual
+      ? undefined
+      : `Offline workspace preview (${params.mode} mode)${
+          sources.length > 0 ? ` with ${sources.length} attached source(s)` : ' with 0 attached sources'
+        }.`,
+    reasoningSteps: reasoningSteps.length > 0 ? reasoningSteps : undefined,
+    thinkingSeconds: isCasual ? undefined : 1,
     toolCalls,
     swarmAgents,
     citations: sources.length > 0 ? sources : undefined,
-    artifactId: artifact.id,
+    artifactId: artifact?.id,
     approval: needsExternalApproval
       ? {
           id: `approval-${Date.now()}`,
@@ -499,17 +611,18 @@ export function planAgentTurn(params: {
   const activeTask: ActiveWorkspaceTask = {
     id: `active-${Date.now()}`,
     title: shortTitle,
-    category:
-      params.mode === 'swarm'
-        ? 'Specialist Swarm'
-        : params.mode === 'research'
-        ? 'Deep Research'
-        : params.mode === 'fast'
-        ? 'Quick Run'
-        : 'Agent Run',
+    category: isCasual
+      ? 'Conversation'
+      : params.mode === 'swarm'
+      ? 'Specialist Swarm'
+      : params.mode === 'research'
+      ? 'Deep Research'
+      : params.mode === 'fast'
+      ? 'Quick Run'
+      : 'Agent Run',
     sourcesCount: sources.length,
     requiresReview: needsExternalApproval,
-    reviewSummary: `Orbit prepared "${shortTitle}" from ${sources.join(', ')}.`,
+    reviewSummary: `Orbit prepared "${shortTitle}"${sources.length > 0 ? ` from ${sources.join(', ')}` : ''}.`,
     toolCalls,
     computer,
     swarmAgents,
@@ -537,7 +650,7 @@ export function planAgentTurn(params: {
     status: 'In progress',
     outputSummary: responseText,
     outputSources: sources,
-    artifact,
+    ...(artifact ? { artifact } : {}),
   };
 
   return { assistantMessage, artifact, activeTask, recentTask };

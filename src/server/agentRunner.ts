@@ -9,6 +9,7 @@ import type {
   ToolCallItem,
 } from '../types/orbit.ts';
 import { selectSwarmRoster } from '../utils/swarmRoster.ts';
+import { isCasualConversationPrompt } from '../utils/agentEngine.ts';
 import {
   buildGeminiRequestFromBody,
   extractThoughtAndTextFromResponse,
@@ -195,6 +196,7 @@ export async function runLiveAgentExecution(params: {
   responseTone?: 'Concise' | 'Balanced' | 'Detailed';
   useTaskHistory?: boolean;
   recentTasksContext?: string;
+  canvasRequested?: boolean;
   onEvent?: (event: AgentStreamEvent) => void;
 }): Promise<{
   content: string;
@@ -202,9 +204,9 @@ export async function runLiveAgentExecution(params: {
   toolCalls: ToolCallItem[];
   swarmAgents?: SwarmSubAgent[];
   reasoningSteps: ReasoningStep[];
-  reasoningSummary: string;
+  reasoningSummary?: string;
   thoughtProcess?: string;
-  thinkingSeconds: number;
+  thinkingSeconds?: number;
   usedModel: string;
 }> {
   const {
@@ -223,12 +225,25 @@ export async function runLiveAgentExecution(params: {
     responseTone = 'Balanced',
     useTaskHistory = true,
     recentTasksContext,
+    canvasRequested = false,
     onEvent,
   } = params;
 
   const startedAt = Date.now();
   const liveToolCalls: ToolCallItem[] = [...initialToolCalls];
   const reasoningSteps: ReasoningStep[] = [];
+
+  const isCasualChat =
+    isCasualConversationPrompt(prompt) &&
+    attachedDocuments.length === 0 &&
+    attachedSources.length === 0 &&
+    !activeArtifact &&
+    !canvasRequested &&
+    !matchedWriteAppId &&
+    !liveAppContext.trim() &&
+    initialToolCalls.length === 0 &&
+    mode !== 'swarm' &&
+    mode !== 'research';
 
   const emitSteps = () => {
     onEvent?.({
@@ -237,22 +252,24 @@ export async function runLiveAgentExecution(params: {
     });
   };
 
-  // Step 1: Context & history assembly
-  const contextParts: string[] = [];
-  if (useTaskHistory && history.length > 0) contextParts.push(`${history.length} prior turn(s)`);
-  if (useTaskHistory && recentTasksContext) contextParts.push('recent task history');
-  if (activeArtifact) contextParts.push(`active ${activeArtifact.kind} v${activeArtifact.version}`);
-  reasoningSteps.push({
-    id: 'rs-context',
-    label: 'Context & conversation assembly',
-    detail: !useTaskHistory
-      ? `Task history excluded by privacy setting · ${responseTone} style`
-      : contextParts.length > 0
-      ? `Loaded ${contextParts.join(' and ')} · ${responseTone} style`
-      : `Single-turn prompt · ${responseTone} style`,
-    status: 'completed',
-  });
-  emitSteps();
+  if (!isCasualChat) {
+    // Step 1: Context & history assembly
+    const contextParts: string[] = [];
+    if (useTaskHistory && history.length > 0) contextParts.push(`${history.length} prior turn(s)`);
+    if (useTaskHistory && recentTasksContext) contextParts.push('recent task history');
+    if (activeArtifact) contextParts.push(`active ${activeArtifact.kind} v${activeArtifact.version}`);
+    reasoningSteps.push({
+      id: 'rs-context',
+      label: 'Context & conversation assembly',
+      detail: !useTaskHistory
+        ? `Task history excluded by privacy setting · ${responseTone} style`
+        : contextParts.length > 0
+        ? `Loaded ${contextParts.join(' and ')} · ${responseTone} style`
+        : `Single-turn prompt · ${responseTone} style`,
+      status: 'completed',
+    });
+    emitSteps();
+  }
 
   const baseReq = buildGeminiRequestFromBody({
     prompt,
@@ -268,6 +285,7 @@ export async function runLiveAgentExecution(params: {
     responseTone,
     useTaskHistory,
     recentTasksContext,
+    canvasRequested,
   });
 
   // Step 2: Workspace file grounding (only when files were attached/mentioned)
@@ -370,6 +388,7 @@ export async function runLiveAgentExecution(params: {
           responseTone,
           useTaskHistory,
           recentTasksContext,
+          canvasRequested,
           specialistInstruction: `${spec.systemFocus} Produce a concise specialist memo (4–6 crisp bullet points) tailored strictly to your ${spec.badge} role. Use Google Search when verifying external pricing, dates, products, or benchmarks.`,
         });
 
@@ -529,6 +548,7 @@ export async function runLiveAgentExecution(params: {
       responseTone,
       useTaskHistory,
       recentTasksContext,
+      canvasRequested,
       specialistInstruction: synthesizerTemplate.systemFocus,
     });
 
@@ -606,31 +626,33 @@ export async function runLiveAgentExecution(params: {
   // =========================================================================
   // Mode B: Standard Single-Agent Execution (agent / research / fast)
   // =========================================================================
-  if (baseReq.shouldAttachSearchTool || baseReq.shouldAttachUrlContext) {
+  if (!isCasualChat) {
+    if (baseReq.shouldAttachSearchTool || baseReq.shouldAttachUrlContext) {
+      reasoningSteps.push({
+        id: 'rs-web-search',
+        label: baseReq.shouldAttachUrlContext ? 'Web & URL grounding' : 'Web search grounding',
+        detail: baseReq.shouldAttachUrlContext
+          ? 'Fetching live URL context and web search results'
+          : 'Checking live web sources via Google Search',
+        status: 'running',
+      });
+    }
+
     reasoningSteps.push({
-      id: 'rs-web-search',
-      label: baseReq.shouldAttachUrlContext ? 'Web & URL grounding' : 'Web search grounding',
-      detail: baseReq.shouldAttachUrlContext
-        ? 'Fetching live URL context and web search results'
-        : 'Checking live web sources via Google Search',
+      id: 'rs-model',
+      label: 'Gemini response synthesis',
+      detail: `Running ${mode} mode`,
       status: 'running',
     });
+    emitSteps();
   }
-
-  reasoningSteps.push({
-    id: 'rs-model',
-    label: 'Gemini response synthesis',
-    detail: `Running ${mode} mode`,
-    status: 'running',
-  });
-  emitSteps();
 
   const { response, usedModel } = await callGeminiWithFallback(ai, {
     contents: baseReq.contents,
     systemInstruction: baseReq.systemInstruction,
     attachGoogleSearch: baseReq.shouldAttachSearchTool,
     attachUrlContext: baseReq.shouldAttachUrlContext,
-    includeThoughts: mode !== 'fast',
+    includeThoughts: mode !== 'fast' && !isCasualChat,
   });
 
   const parsed = extractThoughtAndTextFromResponse(response);
@@ -695,21 +717,27 @@ export async function runLiveAgentExecution(params: {
     });
   }
 
-  emitSteps();
+  if (!isCasualChat || reasoningSteps.length > 0) {
+    emitSteps();
+  }
 
   const citations = Array.from(new Set([...baseReq.readableDocNames, ...grounding.links]));
-  const thinkingSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+  const thinkingSeconds = isCasualChat
+    ? undefined
+    : Math.max(1, Math.round((Date.now() - startedAt) / 1000));
 
   return {
     content,
     citations,
     toolCalls: liveToolCalls,
     reasoningSteps,
-    reasoningSummary: `Executed with ${usedModel} (${mode} mode)${
-      liveToolCalls.length > 0
-        ? ` and ${liveToolCalls.length} tool call(s)`
-        : ' with 0 external tool calls'
-    }.`,
+    reasoningSummary: isCasualChat
+      ? undefined
+      : `Executed with ${usedModel} (${mode} mode)${
+          liveToolCalls.length > 0
+            ? ` and ${liveToolCalls.length} tool call(s)`
+            : ' with 0 external tool calls'
+        }.`,
     thoughtProcess: parsed.thoughtProcess,
     thinkingSeconds,
     usedModel,

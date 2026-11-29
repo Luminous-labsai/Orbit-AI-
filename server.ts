@@ -1205,6 +1205,8 @@ async function startServer() {
         ? body.recentTasksContext.trim().slice(0, 3000)
         : undefined;
     const webSearchEnabled = body.webSearchEnabled !== false;
+    const canvasRequested =
+      body.canvasRequested === true || body.canvasMode === true;
     const attachedSources = Array.isArray(body.attachedSources)
       ? body.attachedSources.filter((s): s is string => typeof s === 'string').slice(0, 10)
       : [];
@@ -1395,6 +1397,7 @@ async function startServer() {
         responseTone,
         useTaskHistory,
         recentTasksContext,
+        canvasRequested,
         onEvent: writeEvent,
       });
 

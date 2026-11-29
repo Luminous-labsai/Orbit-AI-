@@ -8,9 +8,12 @@ import {
 } from '../data/orbitSeed';
 import {
   buildContextMentions,
+  isCasualConversationPrompt,
   parseMarkdownBlocks,
   planAgentTurn,
   reviseArtifactContent,
+  shouldCreateCanvasArtifact,
+  wantsImmediateCanvasSwitch,
 } from './agentEngine';
 
 test('parseMarkdownBlocks parses headings, lists, tables, code blocks, and paragraphs', () => {
@@ -73,15 +76,16 @@ test('buildContextMentions filters files, connected integrations, and recent tas
   assert.equal(pdfOnly.length, 2);
 });
 
-test('planAgentTurn generates slides, comparison tables, code, and inline approvals', () => {
+test('planAgentTurn generates slides, comparison tables, code, and inline approvals when Canvas is enabled', () => {
   const slideTurn = planAgentTurn({
     prompt: 'Create a Q2 strategy slide deck and share to Slack',
     mode: 'agent',
     attachedSources: ['Product roadmap.docx'],
     privacy: INITIAL_PRIVACY_SETTINGS,
+    canvasMode: true,
   });
-  assert.equal(slideTurn.artifact.kind, 'slides');
-  assert.ok((slideTurn.artifact.slides?.length ?? 0) >= 3);
+  assert.equal(slideTurn.artifact?.kind, 'slides');
+  assert.ok((slideTurn.artifact?.slides?.length ?? 0) >= 3);
   assert.equal(slideTurn.assistantMessage.approval?.status, 'pending');
 
   const noWriteTurn = planAgentTurn({
@@ -89,6 +93,7 @@ test('planAgentTurn generates slides, comparison tables, code, and inline approv
     mode: 'agent',
     attachedSources: ['Product roadmap.docx'],
     privacy: INITIAL_PRIVACY_SETTINGS,
+    canvasMode: true,
   });
   assert.equal(noWriteTurn.assistantMessage.approval, undefined);
   assert.equal(noWriteTurn.activeTask.requiresReview, false);
@@ -98,8 +103,9 @@ test('planAgentTurn generates slides, comparison tables, code, and inline approv
     mode: 'research',
     attachedSources: [],
     privacy: { ...INITIAL_PRIVACY_SETTINGS, confirmExternalActions: false },
+    canvasMode: true,
   });
-  assert.equal(tableTurn.artifact.kind, 'table');
+  assert.equal(tableTurn.artifact?.kind, 'table');
   assert.equal(tableTurn.assistantMessage.approval, undefined);
   assert.equal(tableTurn.activeTask.category, 'Deep Research');
 });
@@ -110,7 +116,8 @@ test('reviseArtifactContent increments version and appends revision section', ()
     mode: 'fast',
     attachedSources: [],
     privacy: INITIAL_PRIVACY_SETTINGS,
-  }).artifact;
+    canvasMode: true,
+  }).artifact!;
   const revised = reviseArtifactContent(base, 'Make the opening punchier');
   assert.equal(revised.version, base.version + 1);
   assert.ok(revised.content.includes('Make the opening punchier'));
@@ -199,5 +206,59 @@ test('planAgentTurn adjusts preview density based on responseTone preference', (
   assert.ok(concise.assistantMessage.content.includes('Prepared concise draft'));
   assert.ok(detailed.assistantMessage.content.length > concise.assistantMessage.content.length);
   assert.ok(detailed.assistantMessage.content.includes('Execution context'));
+});
+
+test('shouldCreateCanvasArtifact and planAgentTurn only create Canvas artifacts when enabled or explicitly asked', () => {
+  assert.equal(shouldCreateCanvasArtifact("Hey Orbit, how's it going?", false), false);
+  assert.equal(shouldCreateCanvasArtifact('Write a TypeScript debounce function', false), false);
+  assert.equal(shouldCreateCanvasArtifact('Compare AWS vs GCP pricing', false), false);
+  assert.equal(shouldCreateCanvasArtifact('Analyze Market research.xlsx', false), false);
+
+  assert.equal(shouldCreateCanvasArtifact('Explain React hooks', true), true);
+  assert.equal(shouldCreateCanvasArtifact('Create a canvas with our Q3 launch plan', false), true);
+  assert.equal(shouldCreateCanvasArtifact('Put this in canvas please', false), true);
+  assert.equal(wantsImmediateCanvasSwitch('Open canvas and draft a Q3 memo', false), true);
+  assert.equal(wantsImmediateCanvasSwitch('Create a canvas with a debounce helper', false), false);
+
+  const casualTurn = planAgentTurn({
+    prompt: "Hey Orbit, how's it going?",
+    mode: 'agent',
+    attachedSources: [],
+    privacy: INITIAL_PRIVACY_SETTINGS,
+  });
+  assert.equal(casualTurn.artifact, undefined);
+  assert.equal(casualTurn.assistantMessage.artifactId, undefined);
+  assert.equal(casualTurn.assistantMessage.reasoningSteps, undefined);
+  assert.equal(casualTurn.assistantMessage.thinkingSeconds, undefined);
+  assert.equal(casualTurn.recentTask.artifact, undefined);
+  assert.ok(!casualTurn.assistantMessage.content.includes('Key Takeaways'));
+
+  const agenticChatTurn = planAgentTurn({
+    prompt: 'Analyze Market research.xlsx revenue highlights',
+    mode: 'agent',
+    attachedSources: ['Market research.xlsx'],
+    privacy: INITIAL_PRIVACY_SETTINGS,
+  });
+  assert.equal(agenticChatTurn.artifact, undefined);
+  assert.equal(agenticChatTurn.assistantMessage.artifactId, undefined);
+  assert.equal(agenticChatTurn.assistantMessage.toolCalls?.length, 1);
+
+  const explicitCanvasTurn = planAgentTurn({
+    prompt: 'Create a canvas with a Q3 launch plan',
+    mode: 'agent',
+    attachedSources: [],
+    privacy: INITIAL_PRIVACY_SETTINGS,
+  });
+  assert.ok(explicitCanvasTurn.artifact);
+  assert.equal(explicitCanvasTurn.assistantMessage.artifactId, explicitCanvasTurn.artifact?.id);
+});
+
+test('isCasualConversationPrompt distinguishes casual banter from workspace tasks', () => {
+  assert.equal(isCasualConversationPrompt('hi'), true);
+  assert.equal(isCasualConversationPrompt("Hey Orbit, how's it going?"), true);
+  assert.equal(isCasualConversationPrompt('thanks!'), true);
+  assert.equal(isCasualConversationPrompt('Search the web for latest React 19 release notes'), false);
+  assert.equal(isCasualConversationPrompt('Create a canvas for our pitch deck'), false);
+  assert.equal(isCasualConversationPrompt('Check https://example.com'), false);
 });
 

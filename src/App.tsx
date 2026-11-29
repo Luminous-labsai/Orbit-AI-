@@ -61,7 +61,13 @@ import {
   shouldShowLibrarySkeleton,
   shouldShowTasksSkeleton,
 } from './utils/loadingState';
-import { planAgentTurn, reviseArtifactContent } from './utils/agentEngine';
+import {
+  isCasualConversationPrompt,
+  planAgentTurn,
+  reviseArtifactContent,
+  shouldCreateCanvasArtifact,
+  wantsImmediateCanvasSwitch,
+} from './utils/agentEngine';
 import { selectSwarmRoster } from './utils/swarmRoster';
 import {
   buildActiveArtifactContext,
@@ -849,6 +855,9 @@ export default function App() {
     const tabSnap = sessionsRef.current[targetTabId] ?? createEmptyTabSession();
     const useHistory = privacySettings.useTaskHistory;
     const responseTone = preferenceSettings.responseTone;
+    const canvasModeActive = freshSession ? false : Boolean(tabSnap.canvasMode);
+    const wantsCanvas = shouldCreateCanvasArtifact(promptText, canvasModeActive);
+    const switchCanvasNow = wantsImmediateCanvasSwitch(promptText, canvasModeActive);
     const baseMessages = freshSession ? [] : tabSnap.messages;
     const replaceIdx = replaceMessageId
       ? baseMessages.findIndex((m) => m.id === replaceMessageId)
@@ -864,7 +873,8 @@ export default function App() {
       ? historySourceMessages.flatMap((m) => m.attachedSources ?? [])
       : [];
 
-    const effectiveExistingArtifact = freshSession ? null : tabSnap.activeArtifact;
+    const effectiveExistingArtifact =
+      freshSession || !wantsCanvas ? null : tabSnap.activeArtifact;
     const { resolvedSources, attachedDocuments } = resolveAttachedDocuments({
       attachedSources: sources,
       promptText,
@@ -873,7 +883,9 @@ export default function App() {
       recentTasks: useHistory ? recentTasks : [],
       conversationSources,
     });
-    const activeArtifactCtx = buildActiveArtifactContext(effectiveExistingArtifact);
+    const activeArtifactCtx = wantsCanvas
+      ? buildActiveArtifactContext(effectiveExistingArtifact)
+      : undefined;
     const existingTaskId = freshSession ? null : tabSnap.activeRecentTaskId;
     const recentTasksContext = useHistory
       ? buildRecentTaskHistoryContext(recentTasks, existingTaskId)
@@ -886,6 +898,7 @@ export default function App() {
       privacy: privacySettings,
       existingArtifact: effectiveExistingArtifact,
       responseTone,
+      canvasMode: wantsCanvas,
     });
 
     const userMsg: ChatMessage = {
@@ -897,6 +910,13 @@ export default function App() {
     };
 
     const geminiActive = integrationsStatus?.geminiConfigured !== false;
+    const isCasualChat =
+      isCasualConversationPrompt(promptText) &&
+      resolvedSources.length === 0 &&
+      !wantsCanvas &&
+      tabSnap.agentMode !== 'swarm' &&
+      tabSnap.agentMode !== 'research';
+
     const initialLiveSwarm =
       geminiActive && tabSnap.agentMode === 'swarm'
         ? selectSwarmRoster(promptText)
@@ -915,14 +935,16 @@ export default function App() {
         ? undefined
         : planned.assistantMessage.reasoningSummary,
       reasoningSteps: geminiActive
-        ? [
-            {
-              id: 'rs-init',
-              label: 'Connecting to Gemini',
-              detail: 'Preparing prompt and workspace context',
-              status: 'running',
-            },
-          ]
+        ? isCasualChat
+          ? []
+          : [
+              {
+                id: 'rs-init',
+                label: 'Connecting to Gemini',
+                detail: 'Preparing prompt and workspace context',
+                status: 'running',
+              },
+            ]
         : planned.assistantMessage.reasoningSteps,
       swarmAgents: initialLiveSwarm,
       approval: geminiActive ? undefined : planned.assistantMessage.approval,
@@ -938,16 +960,18 @@ export default function App() {
         }
       : planned.activeTask;
 
-    const initialArtifact: ArtifactItem = geminiActive
-      ? {
-          id: planned.artifact.id,
-          title: planned.artifact.title,
-          kind: planned.artifact.kind,
-          version: planned.artifact.version,
-          updatedAt: 'Generating...',
-          content: '',
-        }
-      : planned.artifact;
+    const initialArtifact: ArtifactItem | null = planned.artifact
+      ? geminiActive
+        ? {
+            id: planned.artifact.id,
+            title: planned.artifact.title,
+            kind: planned.artifact.kind,
+            version: planned.artifact.version,
+            updatedAt: 'Generating...',
+            content: '',
+          }
+        : planned.artifact
+      : null;
 
     const conversationTaskId = existingTaskId ?? planned.recentTask.id;
 
@@ -970,14 +994,23 @@ export default function App() {
         ...prev,
         messages: nextMessages,
         activeTask: initialActiveTask,
-        artifactsById: {
-          ...prev.artifactsById,
-          [initialArtifact.id]: initialArtifact,
-        },
-        activeArtifact:
-          freshSession || !prev.activeArtifact || replaceMessageId
-            ? initialArtifact
-            : prev.activeArtifact,
+        ...(initialArtifact
+          ? {
+              artifactsById: {
+                ...prev.artifactsById,
+                [initialArtifact.id]: initialArtifact,
+              },
+              activeArtifact:
+                freshSession || !prev.activeArtifact || replaceMessageId
+                  ? initialArtifact
+                  : prev.activeArtifact,
+            }
+          : {}),
+        ...(switchCanvasNow
+          ? { canvasMode: true, rightPaneMode: 'artifact' as const }
+          : freshSession
+          ? { canvasMode: false, rightPaneMode: 'activity' as const }
+          : {}),
         activeRecentTaskId: conversationTaskId,
       };
     });
@@ -1003,9 +1036,11 @@ export default function App() {
           id: conversationTaskId,
           mode: tabSnap.agentMode,
           outputSummary: geminiActive
-            ? 'Running live Gemini execution...'
+            ? isCasualChat
+              ? 'Chatting with Orbit...'
+              : 'Running live Gemini execution...'
             : planned.recentTask.outputSummary,
-          artifact: initialArtifact,
+          ...(initialArtifact ? { artifact: initialArtifact } : {}),
         },
         ...prev,
       ]);
@@ -1065,7 +1100,9 @@ export default function App() {
           ),
           activeTask: done ? advanceTaskStep(prev.activeTask, 3) : prev.activeTask,
           rightPaneMode:
-            done && window.innerWidth >= 1024 ? 'artifact' : prev.rightPaneMode,
+            done && wantsCanvas && window.innerWidth >= 1024
+              ? 'artifact'
+              : prev.rightPaneMode,
         }));
 
         if (done) {
@@ -1129,18 +1166,21 @@ export default function App() {
       liveSwapped = true;
       const liveText = liveData.content;
       targetWords = liveText.split(' ');
-      const updatedArtifact = buildUpdatedLiveArtifact({
-        plannedArtifact: planned.artifact,
-        liveText,
-        existingArtifact: activeArtifactCtx
-          ? {
-              ...planned.artifact,
-              ...activeArtifactCtx,
-              updatedAt: 'Just now',
-            }
-          : null,
-        promptText,
-      });
+      const updatedArtifact =
+        wantsCanvas && planned.artifact
+          ? buildUpdatedLiveArtifact({
+              plannedArtifact: planned.artifact,
+              liveText,
+              existingArtifact: activeArtifactCtx
+                ? {
+                    ...planned.artifact,
+                    ...activeArtifactCtx,
+                    updatedAt: 'Just now',
+                  }
+                : null,
+              promptText,
+            })
+          : null;
 
       const liveCitations = Array.isArray(liveData.citations)
         ? liveData.citations
@@ -1164,21 +1204,21 @@ export default function App() {
                 toolCalls: liveTools,
                 swarmAgents: liveSwarm ?? m.swarmAgents,
                 reasoningSteps: liveReasoningSteps ?? m.reasoningSteps,
-                reasoningSummary: liveData.reasoningSummary || m.reasoningSummary,
+                reasoningSummary: liveData.reasoningSummary ?? m.reasoningSummary,
                 thoughtProcess: liveData.thoughtProcess ?? m.thoughtProcess,
                 thinkingSeconds:
                   typeof liveData.thinkingSeconds === 'number'
                     ? liveData.thinkingSeconds
                     : m.thinkingSeconds,
                 approval: liveData.approval ?? undefined,
-                artifactId: updatedArtifact.id,
+                artifactId: updatedArtifact?.id,
               }
             : m
         ),
         activeTask: advanceTaskStep(
           {
             ...prev.activeTask,
-            title: updatedArtifact.title,
+            title: updatedArtifact ? updatedArtifact.title : prev.activeTask.title,
             sourcesCount: Math.max(resolvedSources.length, liveCitations.length),
             requiresReview: Boolean(liveData.approval),
             toolCalls: liveTools,
@@ -1186,11 +1226,18 @@ export default function App() {
           },
           2
         ),
-        artifactsById: {
-          ...prev.artifactsById,
-          [updatedArtifact.id]: updatedArtifact,
-        },
-        activeArtifact: updatedArtifact,
+        ...(updatedArtifact
+          ? {
+              artifactsById: {
+                ...prev.artifactsById,
+                [updatedArtifact.id]: updatedArtifact,
+              },
+              activeArtifact: updatedArtifact,
+            }
+          : {}),
+        ...(switchCanvasNow
+          ? { canvasMode: true, rightPaneMode: 'artifact' as const }
+          : {}),
       }));
       clearTabTimers(targetTabId);
       beginStreaming();
@@ -1244,6 +1291,7 @@ export default function App() {
           attachedDocuments,
           connectedApps: integrations.filter((i) => i.connected).map((i) => i.name),
           webSearchEnabled,
+          canvasRequested: wantsCanvas,
         }),
       });
 

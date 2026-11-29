@@ -6,6 +6,7 @@ import type {
   ConversationHistoryTurn,
 } from '../types/orbit.ts';
 import { INTEGRATION_CAPABILITY_META } from '../utils/composio.ts';
+import { isCasualConversationPrompt } from '../utils/agentEngine.ts';
 
 export interface GeminiPart {
   text?: string;
@@ -270,6 +271,7 @@ export function buildGeminiRequestFromBody(params: {
   responseTone?: 'Concise' | 'Balanced' | 'Detailed';
   useTaskHistory?: boolean;
   recentTasksContext?: string;
+  canvasRequested?: boolean;
 }): {
   systemInstruction: string;
   contents: GeminiContentTurn[];
@@ -292,7 +294,17 @@ export function buildGeminiRequestFromBody(params: {
     responseTone = 'Balanced',
     useTaskHistory = true,
     recentTasksContext,
+    canvasRequested = false,
   } = params;
+
+  const isCasualTurn =
+    isCasualConversationPrompt(prompt) &&
+    attachedDocuments.length === 0 &&
+    attachedSources.length === 0 &&
+    !activeArtifact &&
+    !canvasRequested &&
+    !matchedWriteAppId &&
+    !liveAppContext.trim();
 
   const activeArtifactBlock = activeArtifact
     ? [
@@ -317,15 +329,22 @@ export function buildGeminiRequestFromBody(params: {
 
   const toneDirective =
     responseTone === 'Concise'
-      ? 'Response style preference: Concise. Keep answers brief, scannable, and direct—prefer crisp bullets, short sentences, and minimal prose.'
+      ? 'Response style preference: Concise. Keep answers brief, scannable, and direct—prefer crisp sentences or short bullets without filler.'
       : responseTone === 'Detailed'
-      ? 'Response style preference: Detailed. Provide thorough, comprehensive analysis with full supporting context, clear rationale, edge cases, and complete breakdowns.'
-      : 'Response style preference: Balanced. Provide well-structured answers with clear summaries and focused supporting detail.';
+      ? 'Response style preference: Detailed. Provide thorough, comprehensive analysis with full supporting context, clear rationale, and complete breakdowns when the topic warrants depth.'
+      : 'Response style preference: Balanced. Match your length and format naturally to the user prompt—warm and conversational for chat, structured when analyzing data or delivering work.';
+
+  const conversationalBehaviorDirective = isCasualTurn
+    ? 'This is casual conversation. Reply warmly, naturally, and briefly in plain conversational prose—do NOT use corporate memo headings, bulleted takeaways, or robotic status language.'
+    : canvasRequested
+    ? 'Canvas mode is active: produce a complete, self-contained deliverable (document, code, slide deck, or comparison table) cleanly formatted in Markdown so it renders directly in Canvas.'
+    : 'Be naturally conversational, helpful, and easy to talk to. Activate deeper structure (headings, tables, code blocks, or step-by-step analysis) when the question actually calls for it—not on simple back-and-forth chat. Reply directly in chat and do NOT claim to have opened or created a Canvas artifact unless the user asked for Canvas.';
 
   const systemInstruction = [
-    'You are Orbit, a concise, accurate enterprise AI workspace agent.',
+    'You are Orbit, a warm, articulate, conversational AI partner with built-in agentic workspace capabilities.',
     `Active mode: ${mode}.`,
     toneDirective,
+    conversationalBehaviorDirective,
     specialistInstruction || '',
     allSourceNames.length > 0
       ? `Attached workspace context files: ${allSourceNames.join(', ')}. Inspect and quote exact facts, figures, or rules from any provided file contents or inline documents below.`
@@ -343,7 +362,7 @@ export function buildGeminiRequestFromBody(params: {
       : '',
     activeArtifactBlock,
     liveAppContext,
-    'Format your answer cleanly in Markdown with headings and concise bullets. Maintain continuity with the conversation history and active Canvas artifact. Never invent tool results or file contents that were not provided.',
+    'Maintain natural continuity with the conversation history. Never invent tool results or file contents that were not provided.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -433,9 +452,10 @@ export function buildGeminiRequestFromBody(params: {
   const shouldAttachUrlContext = webSearchEnabled && promptUrls.length > 0;
   const shouldAttachSearchTool =
     webSearchEnabled &&
+    !isCasualTurn &&
     (mode === 'research' ||
       mode === 'swarm' ||
-      /\b(search|web|latest|news|current|today|price|pricing|weather|research|look up|find online|verify|fact|compare|comparison|benchmark|competitor|aws|gcp|azure|cloud|market|2025|2026|docs|documentation)\b/i.test(
+      /\b(search|web|latest|news|current|today|price|pricing|weather|research|look up|find online|verify|fact|compare|comparison|benchmark|competitor|aws|gcp|azure|cloud|market|2025|2026|docs|documentation|who won|score|stock)\b/i.test(
         prompt
       ));
 

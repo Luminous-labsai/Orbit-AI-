@@ -574,7 +574,17 @@ export function buildUpdatedLiveArtifact(params: {
     (existingArtifact?.kind === 'code' && !explicitlyWantsSlides) ||
     (hasFencedCode && !explicitlyWantsSlides);
 
-  const parsedSlides = !isCodeArtifact ? parseSlidesFromMarkdown(liveText) : undefined;
+  const hasExplicitSlideHeadings = /(?:^|\n)(?:#{1,4}\s*)?(?:\*\*|__|\*)?Slide\s+\d+\b/im.test(
+    liveText
+  );
+  const allowSlides =
+    explicitlyWantsSlides ||
+    plannedArtifact.kind === 'slides' ||
+    hasExplicitSlideHeadings ||
+    existingArtifact?.kind === 'slides';
+
+  const parsedSlides =
+    !isCodeArtifact && allowSlides ? parseSlidesFromMarkdown(liveText) : undefined;
   const parsedTable = !isCodeArtifact ? parseTableFromMarkdown(liveText) : undefined;
 
   const isSlideFollowUp =
@@ -587,7 +597,10 @@ export function buildUpdatedLiveArtifact(params: {
   if (
     parsedSlides &&
     parsedSlides.length > 0 &&
-    (plannedArtifact.kind === 'slides' || parsedSlides.length >= 2 || isSlideFollowUp)
+    (plannedArtifact.kind === 'slides' ||
+      explicitlyWantsSlides ||
+      hasExplicitSlideHeadings ||
+      isSlideFollowUp)
   ) {
     return {
       ...plannedArtifact,
@@ -802,7 +815,6 @@ export function restoreSessionFromRecentTask(
 
   // 2. Seeded starter task without full chat history: reconstruct faithfully from its summary & highlights
   const sources = task.outputSources ?? [];
-  const artifactId = task.artifact?.id ?? `artifact-hist-${task.id}`;
   const assistantContent = [
     task.outputSummary ?? `Summary for **${task.title}**.`,
     ...(task.outputHighlights && task.outputHighlights.length > 0
@@ -810,14 +822,7 @@ export function restoreSessionFromRecentTask(
       : []),
   ].join('\n');
 
-  const loadedArtifact: ArtifactItem = task.artifact ?? {
-    id: artifactId,
-    title: task.title,
-    kind: 'document',
-    version: 1,
-    updatedAt: task.updatedAt,
-    content: `# ${task.title}\n\n${assistantContent}`,
-  };
+  const loadedArtifact: ArtifactItem | null = task.artifact ?? null;
 
   const userMsg: ChatMessage = {
     id: `msg-hist-u-${task.id}`,
@@ -834,7 +839,7 @@ export function restoreSessionFromRecentTask(
     timestamp: task.updatedAt,
     mode: task.mode ?? 'agent',
     citations: sources.length > 0 ? sources : undefined,
-    artifactId: loadedArtifact.id,
+    ...(loadedArtifact ? { artifactId: loadedArtifact.id } : {}),
   };
 
   const restoredActiveTask: ActiveWorkspaceTask = advanceTaskStep(
@@ -859,11 +864,11 @@ export function restoreSessionFromRecentTask(
 
   return {
     messages: [userMsg, assistantMsg],
-    artifactsById: { [loadedArtifact.id]: loadedArtifact },
+    artifactsById: loadedArtifact ? { [loadedArtifact.id]: loadedArtifact } : {},
     activeArtifact: loadedArtifact,
     activeTask: restoredActiveTask,
     agentMode: task.mode ?? 'agent',
-    rightPaneMode: 'artifact',
+    rightPaneMode: loadedArtifact ? 'artifact' : 'activity',
   };
 }
 
