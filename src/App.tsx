@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { Check, MessageSquare, X } from 'lucide-react';
 import {
   INITIAL_ACTIVE_TASK,
@@ -98,6 +98,7 @@ import {
   buildPersistedWorkspaceSnapshot,
   clearWorkspaceStorage,
   loadWorkspaceFromStorage,
+  sanitizeSessionsForStorage,
   saveWorkspaceToStorage,
 } from './utils/localPersistence';
 import {
@@ -111,11 +112,29 @@ import { getBrowserSupabaseClient } from './utils/supabaseClient';
 import type { SupabaseStatusSummary } from './server/supabaseStore';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { ViewSuspenseFallback } from './components/Skeletons';
 import { TasksView } from './components/views/TasksView';
-import { AutomationsView } from './components/views/AutomationsView';
-import { LibraryView } from './components/views/LibraryView';
-import { IntegrationsView } from './components/views/IntegrationsView';
-import { SettingsView } from './components/views/SettingsView';
+
+const AutomationsView = React.lazy(() =>
+  import('./components/views/AutomationsView').then((m) => ({
+    default: m.AutomationsView,
+  }))
+);
+const LibraryView = React.lazy(() =>
+  import('./components/views/LibraryView').then((m) => ({
+    default: m.LibraryView,
+  }))
+);
+const IntegrationsView = React.lazy(() =>
+  import('./components/views/IntegrationsView').then((m) => ({
+    default: m.IntegrationsView,
+  }))
+);
+const SettingsView = React.lazy(() =>
+  import('./components/views/SettingsView').then((m) => ({
+    default: m.SettingsView,
+  }))
+);
 import {
   AddAutomationModal,
   AllTasksModal,
@@ -281,6 +300,8 @@ export default function App() {
     email: string | null;
   } | null>(null);
   const [supabaseToken, setSupabaseToken] = useState<string | null>(null);
+  const supabaseTokenRef = useRef<string | null>(null);
+  supabaseTokenRef.current = supabaseToken;
   const [supabaseSyncing, setSupabaseSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const hasLoadedCloudWorkspaceRef = useRef(false);
@@ -404,9 +425,13 @@ export default function App() {
   // Sync schedules, automations, and workspace file summaries to server background scheduler
   useEffect(() => {
     const timer = window.setTimeout(() => {
+      const token = supabaseTokenRef.current;
       void fetch('/api/schedules/sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           schedules,
           automations,
@@ -436,13 +461,16 @@ export default function App() {
     }, 220);
 
     return () => window.clearTimeout(timer);
-  }, [schedules, automations, libraryFiles]);
+  }, [schedules, automations, libraryFiles, supabaseToken]);
 
   // Poll server background scheduler so automatic runs update UI, notifications, and task history live
   useEffect(() => {
     const pollSchedulerState = async () => {
       try {
-        const res = await fetch('/api/schedules/state');
+        const token = supabaseTokenRef.current;
+        const res = await fetch('/api/schedules/state', {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
@@ -745,6 +773,16 @@ export default function App() {
       connected: i.connected,
       lastSynced: i.lastSynced,
     })),
+    notifications: notifications.slice(0, 50),
+    runHistory: schedulerRunHistory.slice(0, 50),
+    tabsState: {
+      tabs: tabs.slice(0, 20),
+      activeTabId,
+      sessionsByTabId: sanitizeSessionsForStorage(
+        sessionsByTabId,
+        privacySettings.useTaskHistory
+      ),
+    },
     settings: {
       privacy: privacySettings,
       profile: profileSettings,
@@ -804,6 +842,13 @@ export default function App() {
           automations?: AutomationRule[];
           libraryFiles?: LibraryFile[];
           integrations?: Array<{ id: string; connected: boolean; lastSynced?: string }>;
+          notifications?: WorkspaceNotification[];
+          runHistory?: AutomationRunLogEntry[];
+          tabsState?: {
+            tabs?: WorkspaceTab[];
+            activeTabId?: string;
+            sessionsByTabId?: Record<string, TabSessionState>;
+          };
           settings?: {
             privacy?: Partial<PrivacySettings>;
             profile?: Partial<ProfileSettings>;
@@ -822,13 +867,29 @@ export default function App() {
       if (data.state) {
         const effectiveRetention =
           data.state.settings?.privacy?.dataRetention ?? privacySettings.dataRetention;
-        if (Array.isArray(data.state.recentTasks) && data.state.recentTasks.length > 0) {
-          const prunedCloud = pruneExpiredWorkspaceData({
-            recentTasks: data.state.recentTasks,
-            notifications: [],
-            retention: effectiveRetention,
-          });
+        const incomingTasks = Array.isArray(data.state.recentTasks)
+          ? data.state.recentTasks
+          : [];
+        const incomingNotifications = Array.isArray(data.state.notifications)
+          ? data.state.notifications
+          : [];
+        const prunedCloud = pruneExpiredWorkspaceData({
+          recentTasks: incomingTasks,
+          notifications: incomingNotifications,
+          retention: effectiveRetention,
+        });
+
+        if (incomingTasks.length > 0) {
           setRecentTasks(prunedCloud.recentTasks);
+        }
+        if (incomingNotifications.length > 0) {
+          setNotifications(prunedCloud.notifications);
+        }
+        if (Array.isArray(data.state.runHistory) && data.state.runHistory.length > 0) {
+          data.state.runHistory.forEach((entry) =>
+            seenServerRunIdsRef.current.add(entry.id)
+          );
+          setSchedulerRunHistory(data.state.runHistory);
         }
         if (Array.isArray(data.state.schedules) && data.state.schedules.length > 0) {
           setSchedules(data.state.schedules);
@@ -855,6 +916,43 @@ export default function App() {
                 : item;
             })
           );
+        }
+        if (data.state.tabsState) {
+          const cloudTabs = Array.isArray(data.state.tabsState.tabs)
+            ? data.state.tabsState.tabs.filter(
+                (t): t is WorkspaceTab =>
+                  Boolean(t && typeof t.id === 'string' && typeof t.view === 'string')
+              )
+            : [];
+          if (cloudTabs.length > 0) {
+            setTabs(cloudTabs);
+            const cloudActive = data.state.tabsState.activeTabId;
+            if (cloudActive && cloudTabs.some((t) => t.id === cloudActive)) {
+              setActiveTabId(cloudActive);
+            } else {
+              setActiveTabId(cloudTabs[0].id);
+            }
+          }
+          const cloudSessions = data.state.tabsState.sessionsByTabId;
+          if (cloudSessions && typeof cloudSessions === 'object') {
+            const targetTabs = cloudTabs.length > 0 ? cloudTabs : tabs;
+            const normalizedSessions: Record<string, TabSessionState> = {};
+            for (const [tid, sess] of Object.entries(cloudSessions)) {
+              if (sess && typeof sess === 'object') {
+                normalizedSessions[tid] = {
+                  ...createEmptyTabSession(),
+                  ...sess,
+                };
+              }
+            }
+            for (const t of targetTabs) {
+              if (!normalizedSessions[t.id]) {
+                normalizedSessions[t.id] = createEmptyTabSession();
+              }
+            }
+            sessionsRef.current = normalizedSessions;
+            setSessionsByTabId(normalizedSessions);
+          }
         }
         if (data.state.settings?.privacy) {
           setPrivacySettings((prev) => ({ ...prev, ...data.state!.settings!.privacy }));
@@ -992,6 +1090,11 @@ export default function App() {
     automations,
     libraryFiles,
     integrations,
+    notifications,
+    schedulerRunHistory,
+    tabs,
+    activeTabId,
+    sessionsByTabId,
     privacySettings,
     profileSettings,
     preferenceSettings,
@@ -2090,9 +2193,13 @@ export default function App() {
     if (matchingRules.length === 0) return;
 
     try {
+      const token = supabaseTokenRef.current;
       const res = await fetch('/api/automations/event', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           eventType,
           rules: automationsRef.current,
@@ -2324,9 +2431,13 @@ export default function App() {
       .slice(0, 3)
       .map((f) => f.name);
 
+    const token = supabaseTokenRef.current;
     void fetch('/api/schedules/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({
         id: item.id,
         title: item.title,
@@ -2848,159 +2959,171 @@ export default function App() {
           )}
 
           {activeView === 'automations' && (
-            <AutomationsView
-              schedules={schedules}
-              automations={automations}
-              runHistory={schedulerRunHistory}
-              onToggleSchedule={(id) => {
-                setSchedules((prev) => toggleScheduleInList(prev, id));
-              }}
-              onRunScheduleNow={handleRunScheduleNow}
-              onDeleteSchedule={(id) => {
-                setSchedules((prev) => prev.filter((s) => s.id !== id));
-                pushToast('Schedule removed');
-              }}
-              onToggleAutomation={(id) =>
-                setAutomations((prev) => toggleAutomationInList(prev, id))
-              }
-              onTestAutomation={(rule) => {
-                const targetTabId = activeTabId;
-                setAutomations((prev) =>
-                  prev.map((a) =>
-                    a.id === rule.id
-                      ? { ...a, runCount: (a.runCount ?? 0) + 1 }
-                      : a
-                  )
-                );
-                const workspaceSources = libraryFilesRef.current
-                  .slice(0, 3)
-                  .map((f) => f.name);
-                const sampleFile = libraryFilesRef.current[0];
+            <Suspense fallback={<ViewSuspenseFallback label="Loading Automations..." />}>
+              <AutomationsView
+                schedules={schedules}
+                automations={automations}
+                runHistory={schedulerRunHistory}
+                onToggleSchedule={(id) => {
+                  setSchedules((prev) => toggleScheduleInList(prev, id));
+                }}
+                onRunScheduleNow={handleRunScheduleNow}
+                onDeleteSchedule={(id) => {
+                  setSchedules((prev) => prev.filter((s) => s.id !== id));
+                  pushToast('Schedule removed');
+                }}
+                onToggleAutomation={(id) =>
+                  setAutomations((prev) => toggleAutomationInList(prev, id))
+                }
+                onTestAutomation={(rule) => {
+                  const targetTabId = activeTabId;
+                  setAutomations((prev) =>
+                    prev.map((a) =>
+                      a.id === rule.id
+                        ? { ...a, runCount: (a.runCount ?? 0) + 1 }
+                        : a
+                    )
+                  );
+                  const workspaceSources = libraryFilesRef.current
+                    .slice(0, 3)
+                    .map((f) => f.name);
+                  const sampleFile = libraryFilesRef.current[0];
+                  const token = supabaseTokenRef.current;
 
-                void fetch('/api/automations/trigger', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    ruleId: rule.id,
-                    trigger: rule.trigger,
-                    action: rule.action,
-                    fileName: sampleFile?.name,
-                    fileContent: sampleFile?.content || sampleFile?.summary || '',
-                  }),
-                }).catch(() => undefined);
+                  void fetch('/api/automations/trigger', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                    },
+                    body: JSON.stringify({
+                      ruleId: rule.id,
+                      trigger: rule.trigger,
+                      action: rule.action,
+                      fileName: sampleFile?.name,
+                      fileContent: sampleFile?.content || sampleFile?.summary || '',
+                    }),
+                  }).catch(() => undefined);
 
-                navigateToView('tasks', targetTabId);
-                const prompt = `Test automation rule: "${rule.trigger} → ${rule.action}". Analyze workspace sources, process trigger conditions, and generate the resulting automated output.`;
-                void startStreamingTurn(prompt, workspaceSources, true, undefined, {
-                  freshSession: true,
-                  tabId: targetTabId,
-                });
-                pushToast(
-                  `Testing automation: "${rule.trigger}"`,
-                  'Live AI agent running workflow in Workspace'
-                );
-              }}
-              onDeleteAutomation={(id) => {
-                setAutomations((prev) => prev.filter((a) => a.id !== id));
-                pushToast('Automation removed');
-              }}
-              onOpenCreateSchedule={() => {
-                setScheduleDraftTitle('');
-                setScheduleDraftPrompt('');
-                setShowCreateScheduleModal(true);
-              }}
-              onOpenAddAutomation={() => setShowAddAutomationModal(true)}
-            />
+                  navigateToView('tasks', targetTabId);
+                  const prompt = `Test automation rule: "${rule.trigger} → ${rule.action}". Analyze workspace sources, process trigger conditions, and generate the resulting automated output.`;
+                  void startStreamingTurn(prompt, workspaceSources, true, undefined, {
+                    freshSession: true,
+                    tabId: targetTabId,
+                  });
+                  pushToast(
+                    `Testing automation: "${rule.trigger}"`,
+                    'Live AI agent running workflow in Workspace'
+                  );
+                }}
+                onDeleteAutomation={(id) => {
+                  setAutomations((prev) => prev.filter((a) => a.id !== id));
+                  pushToast('Automation removed');
+                }}
+                onOpenCreateSchedule={() => {
+                  setScheduleDraftTitle('');
+                  setScheduleDraftPrompt('');
+                  setShowCreateScheduleModal(true);
+                }}
+                onOpenAddAutomation={() => setShowAddAutomationModal(true)}
+              />
+            </Suspense>
           )}
 
           {activeView === 'library' && (
-            <LibraryView
-              files={libraryFiles}
-              isLoading={shouldShowLibrarySkeleton({
-                initializing: isWorkspaceInitializing,
-                refreshingLibrary:
-                  isLibraryRefreshing ||
-                  (supabaseSyncing && !hasLoadedCloudWorkspaceRef.current),
-                loadingTask: false,
-              })}
-              onRefreshLibrary={() => {
-                void handleRefreshLibrary();
-              }}
-              onUploadFiles={handleUploadLibraryFiles}
-              onRemoveFile={(id) => {
-                void deleteLibraryFilePayload(id);
-                setLibraryFiles((prev) => prev.filter((f) => f.id !== id));
-                pushToast('Removed file from Library');
-              }}
-              onUseFileInTask={(file) => {
-                updateTabSession(activeTabId, (prev) => ({
-                  ...prev,
-                  attachedFiles: Array.from(new Set([...prev.attachedFiles, file.name])),
-                  promptValue: `Analyze ${file.name} and summarize key takeaways.`,
-                }));
-                navigateToView('tasks');
-              }}
-              onPreviewFile={setPreviewFile}
-            />
+            <Suspense fallback={<ViewSuspenseFallback label="Loading Library..." />}>
+              <LibraryView
+                files={libraryFiles}
+                isLoading={shouldShowLibrarySkeleton({
+                  initializing: isWorkspaceInitializing,
+                  refreshingLibrary:
+                    isLibraryRefreshing ||
+                    (supabaseSyncing && !hasLoadedCloudWorkspaceRef.current),
+                  loadingTask: false,
+                })}
+                onRefreshLibrary={() => {
+                  void handleRefreshLibrary();
+                }}
+                onUploadFiles={handleUploadLibraryFiles}
+                onRemoveFile={(id) => {
+                  void deleteLibraryFilePayload(id);
+                  setLibraryFiles((prev) => prev.filter((f) => f.id !== id));
+                  pushToast('Removed file from Library');
+                }}
+                onUseFileInTask={(file) => {
+                  updateTabSession(activeTabId, (prev) => ({
+                    ...prev,
+                    attachedFiles: Array.from(new Set([...prev.attachedFiles, file.name])),
+                    promptValue: `Analyze ${file.name} and summarize key takeaways.`,
+                  }));
+                  navigateToView('tasks');
+                }}
+                onPreviewFile={setPreviewFile}
+              />
+            </Suspense>
           )}
 
           {activeView === 'integrations' && (
-            <IntegrationsView
-              integrations={integrations}
-              backendStatus={integrationsStatus}
-              onToggleIntegration={(id) =>
-                setIntegrations((prev) => toggleIntegrationInList(prev, id))
-              }
-              onInspectIntegration={setManagedIntegration}
-              onOpenRequestIntegration={() =>
-                setShowRequestIntegrationModal(true)
-              }
-            />
+            <Suspense fallback={<ViewSuspenseFallback label="Loading Integrations..." />}>
+              <IntegrationsView
+                integrations={integrations}
+                backendStatus={integrationsStatus}
+                onToggleIntegration={(id) =>
+                  setIntegrations((prev) => toggleIntegrationInList(prev, id))
+                }
+                onInspectIntegration={setManagedIntegration}
+                onOpenRequestIntegration={() =>
+                  setShowRequestIntegrationModal(true)
+                }
+              />
+            </Suspense>
           )}
 
           {activeView === 'settings' && (
-            <SettingsView
-              activeTab={settingsTab}
-              onSelectTab={setSettingsTab}
-              privacy={privacySettings}
-              onUpdatePrivacy={(nextPrivacy) => {
-                setPrivacySettings(nextPrivacy);
-                if (nextPrivacy.dataRetention !== privacySettings.dataRetention) {
-                  const pruned = pruneExpiredWorkspaceData({
-                    recentTasks,
-                    notifications,
-                    retention: nextPrivacy.dataRetention,
-                  });
-                  if (pruned.prunedTasksCount > 0) {
-                    setRecentTasks(pruned.recentTasks);
+            <Suspense fallback={<ViewSuspenseFallback label="Loading Settings..." />}>
+              <SettingsView
+                activeTab={settingsTab}
+                onSelectTab={setSettingsTab}
+                privacy={privacySettings}
+                onUpdatePrivacy={(nextPrivacy) => {
+                  setPrivacySettings(nextPrivacy);
+                  if (nextPrivacy.dataRetention !== privacySettings.dataRetention) {
+                    const pruned = pruneExpiredWorkspaceData({
+                      recentTasks,
+                      notifications,
+                      retention: nextPrivacy.dataRetention,
+                    });
+                    if (pruned.prunedTasksCount > 0) {
+                      setRecentTasks(pruned.recentTasks);
+                    }
+                    if (pruned.prunedNotificationsCount > 0) {
+                      setNotifications(pruned.notifications);
+                    }
+                    const totalPruned = pruned.prunedTasksCount + pruned.prunedNotificationsCount;
+                    if (totalPruned > 0) {
+                      pushToast(
+                        'Retention policy applied',
+                        `Removed ${totalPruned} expired ${totalPruned === 1 ? 'item' : 'items'}`
+                      );
+                    }
                   }
-                  if (pruned.prunedNotificationsCount > 0) {
-                    setNotifications(pruned.notifications);
-                  }
-                  const totalPruned = pruned.prunedTasksCount + pruned.prunedNotificationsCount;
-                  if (totalPruned > 0) {
-                    pushToast(
-                      'Retention policy applied',
-                      `Removed ${totalPruned} expired ${totalPruned === 1 ? 'item' : 'items'}`
-                    );
-                  }
-                }
-              }}
-              profile={profileSettings}
-              onUpdateProfile={setProfileSettings}
-              preferences={preferenceSettings}
-              onUpdatePreferences={setPreferenceSettings}
-              notifications={notificationSettings}
-              onUpdateNotifications={setNotificationSettings}
-              supabaseStatus={supabaseStatus}
-              supabaseUser={supabaseUser}
-              supabaseSyncing={supabaseSyncing}
-              lastSyncedAt={lastSyncedAt}
-              onSupabaseSignIn={handleSupabaseSignIn}
-              onSupabaseSignUp={handleSupabaseSignUp}
-              onSupabaseSignOut={handleSupabaseSignOut}
-              onSupabaseSyncNow={() => saveCloudWorkspaceNow(supabaseToken, false)}
-            />
+                }}
+                profile={profileSettings}
+                onUpdateProfile={setProfileSettings}
+                preferences={preferenceSettings}
+                onUpdatePreferences={setPreferenceSettings}
+                notifications={notificationSettings}
+                onUpdateNotifications={setNotificationSettings}
+                supabaseStatus={supabaseStatus}
+                supabaseUser={supabaseUser}
+                supabaseSyncing={supabaseSyncing}
+                lastSyncedAt={lastSyncedAt}
+                onSupabaseSignIn={handleSupabaseSignIn}
+                onSupabaseSignUp={handleSupabaseSignUp}
+                onSupabaseSignOut={handleSupabaseSignOut}
+                onSupabaseSyncNow={() => saveCloudWorkspaceNow(supabaseToken, false)}
+              />
+            </Suspense>
           )}
         </main>
 
@@ -3227,7 +3350,10 @@ export default function App() {
       )}
 
       {showFeedbackModal && (
-        <FeedbackModal onClose={() => setShowFeedbackModal(false)} />
+        <FeedbackModal
+          supabaseToken={supabaseToken}
+          onClose={() => setShowFeedbackModal(false)}
+        />
       )}
 
       {showAllTasksModal && (

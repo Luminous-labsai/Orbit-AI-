@@ -27,12 +27,6 @@ import {
 import { ArtifactItem, IntegrationItem } from '../types/orbit';
 import { MarkdownRenderer, renderInlineMarkdown } from './MarkdownRenderer';
 import {
-  exportArtifactToFile,
-  exportToGoogleDocsViaComposio,
-  exportToNotionViaComposio,
-  printArtifactPdf,
-} from '../utils/exportArtifact';
-import {
   extractPreviewableMarkup,
   extractPrimaryCodeBlock,
   parseSlidesFromMarkdown,
@@ -136,43 +130,49 @@ export function ArtifactCanvasPane({
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const handleExportPdf = () => {
+  const handleExportPdf = async () => {
     setExportMenuOpen(false);
+    const { printArtifactPdf } = await import('../utils/exportArtifact');
     const { filename } = printArtifactPdf(artifact);
     onNotify?.('Exported PDF document', `${filename} downloaded`);
     onShareArtifact?.(artifact, `PDF (.pdf): ${filename}`);
   };
 
-  const handleExportDocx = () => {
+  const handleExportDocx = async () => {
     setExportMenuOpen(false);
+    const { exportArtifactToFile } = await import('../utils/exportArtifact');
     const { filename } = exportArtifactToFile(artifact, 'docx');
     onNotify?.('Exported Word document', `${filename} downloaded`);
     onShareArtifact?.(artifact, `Word (.docx): ${filename}`);
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     setExportMenuOpen(false);
+    const { exportArtifactToFile } = await import('../utils/exportArtifact');
     const { filename } = exportArtifactToFile(artifact, 'csv');
     onNotify?.('Exported CSV spreadsheet', `${filename} downloaded`);
     onShareArtifact?.(artifact, `CSV (.csv): ${filename}`);
   };
 
-  const handleExportXlsx = () => {
+  const handleExportXlsx = async () => {
     setExportMenuOpen(false);
+    const { exportArtifactToFile } = await import('../utils/exportArtifact');
     const { filename } = exportArtifactToFile(artifact, 'xlsx');
     onNotify?.('Exported Excel workbook', `${filename} downloaded`);
     onShareArtifact?.(artifact, `Excel (.xlsx): ${filename}`);
   };
 
-  const handleExportPptx = () => {
+  const handleExportPptx = async () => {
     setExportMenuOpen(false);
+    const { exportArtifactToFile } = await import('../utils/exportArtifact');
     const { filename } = exportArtifactToFile(artifact, 'pptx');
     onNotify?.('Exported PowerPoint deck', `${filename} downloaded`);
     onShareArtifact?.(artifact, `PowerPoint (.pptx): ${filename}`);
   };
 
-  const handleExportMarkdown = () => {
+  const handleExportMarkdown = async () => {
     setExportMenuOpen(false);
+    const { exportArtifactToFile } = await import('../utils/exportArtifact');
     const { filename } = exportArtifactToFile(artifact, 'markdown');
     onNotify?.('Exported Markdown source', `${filename} downloaded`);
     onShareArtifact?.(artifact, `Markdown (.md): ${filename}`);
@@ -181,6 +181,7 @@ export function ArtifactCanvasPane({
   const handleExportGoogleDocs = async () => {
     setExportBusy('gdocs');
     try {
+      const { exportToGoogleDocsViaComposio } = await import('../utils/exportArtifact');
       const res = await exportToGoogleDocsViaComposio(artifact, supabaseToken);
       if (res.ok) {
         onNotify?.(
@@ -202,6 +203,7 @@ export function ArtifactCanvasPane({
   const handleExportNotion = async () => {
     setExportBusy('notion');
     try {
+      const { exportToNotionViaComposio } = await import('../utils/exportArtifact');
       const res = await exportToNotionViaComposio(artifact, supabaseToken);
       if (res.ok) {
         onNotify?.(

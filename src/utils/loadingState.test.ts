@@ -65,13 +65,13 @@ test('shouldShowLibrarySkeleton shows during app initialization or library refre
   );
 });
 
-test('shouldShowResponseSkeleton shows only while assistant is actively streaming before first tokens arrive', () => {
+test('shouldShowResponseSkeleton returns false for all message states', () => {
   assert.equal(
     shouldShowResponseSkeleton(
       { role: 'assistant', isStreaming: true, content: '   ' },
       false
     ),
-    true
+    false
   );
   assert.equal(
     shouldShowResponseSkeleton(

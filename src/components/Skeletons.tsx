@@ -20,12 +20,12 @@ export function TasksViewSkeleton() {
       role="status"
       aria-busy="true"
       aria-label="Loading workspace tasks"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto"
     >
       <span className="sr-only">Loading Orbit workspace tasks...</span>
 
       {/* Main Tasks Column Skeleton */}
-      <div className="shrink-0 px-4 py-6 sm:px-10 sm:py-10 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+      <div className="shrink-0 px-4 py-6 sm:px-10 sm:py-10">
         <div className="mx-auto max-w-[780px]">
           <SkeletonBlock className="h-8 w-64 rounded-xl sm:h-9 sm:w-80" />
 
@@ -72,94 +72,19 @@ export function TasksViewSkeleton() {
           </div>
         </div>
       </div>
-
-      {/* Right Activity Panel Skeleton */}
-      <aside
-        aria-hidden="true"
-        className="flex w-full shrink-0 flex-col border-t border-orbit-border-soft bg-orbit-surface-soft/70 p-4 sm:p-5 lg:w-[320px] lg:overflow-y-auto lg:border-t-0 lg:border-l"
-      >
-        <div className="mb-3.5 flex items-center justify-between">
-          <SkeletonBlock className="h-5 w-36" />
-          <SkeletonBlock className="h-7 w-7 rounded-lg" />
-        </div>
-
-        <div className="rounded-2xl border border-orbit-border bg-orbit-surface p-4 shadow-2xs">
-          <div className="rounded-xl border border-orbit-border-soft p-3.5">
-            <div className="flex items-center gap-2">
-              <SkeletonBlock className="h-2 w-2 shrink-0 rounded-full" />
-              <SkeletonBlock className="h-4 w-40" />
-            </div>
-            <SkeletonBlock className="mt-2 ml-4 h-3 w-28" />
-            <SkeletonBlock className="mt-3 h-7 w-40 rounded-lg" />
-          </div>
-
-          <div className="mt-4 space-y-3 pl-1">
-            {[0, 1, 2].map((stepIdx) => (
-              <div key={stepIdx} className="flex items-center gap-2.5 px-1.5 py-1">
-                <SkeletonBlock className="h-5 w-5 shrink-0 rounded-full" />
-                <SkeletonBlock
-                  className={`h-3.5 ${stepIdx === 1 ? 'w-32' : 'w-36'}`}
-                />
-              </div>
-            ))}
-            <div className="ml-4 space-y-2 border-l border-orbit-border pl-4">
-              <SkeletonBlock className="h-3 w-28" />
-              <SkeletonBlock className="h-3 w-24" />
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-3 flex items-center gap-3 rounded-2xl border border-orbit-border bg-orbit-surface px-4 py-3 shadow-2xs">
-          <SkeletonBlock className="h-9 w-9 shrink-0 rounded-full" />
-          <div className="flex-1 space-y-1.5">
-            <SkeletonBlock className="h-3.5 w-24" />
-            <SkeletonBlock className="h-3 w-32" />
-          </div>
-        </div>
-
-        <div className="mt-3 flex items-center justify-between rounded-2xl border border-orbit-border bg-orbit-surface px-3.5 py-2.5 shadow-2xs">
-          <div className="flex items-center gap-2.5">
-            <SkeletonBlock className="h-7 w-7 rounded-lg" />
-            <SkeletonBlock className="h-3.5 w-28" />
-          </div>
-          <SkeletonBlock className="h-3 w-12" />
-        </div>
-      </aside>
     </div>
   );
 }
 
-export function ChatResponseSkeleton() {
+export function ViewSuspenseFallback({ label = 'Loading view...' }: { label?: string }) {
   return (
     <div
-      aria-hidden="true"
-      data-testid="chat-response-skeleton"
-      className="mb-2.5 space-y-3 rounded-2xl border border-orbit-border-soft bg-orbit-surface-soft/70 p-4"
+      role="status"
+      aria-busy="true"
+      className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-orbit-muted"
     >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <SkeletonBlock className="h-4 w-4 rounded-md" />
-          <SkeletonBlock className="h-3.5 w-44" />
-        </div>
-        <SkeletonBlock className="h-3.5 w-10" />
-      </div>
-
-      <div className="space-y-2 pt-0.5">
-        <SkeletonBlock className="h-3.5 w-11/12" />
-        <SkeletonBlock className="h-3.5 w-5/6" />
-        <SkeletonBlock className="h-3.5 w-2/3" />
-      </div>
-
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-orbit-border-subtle bg-orbit-surface px-3.5 py-2.5">
-        <div className="flex items-center gap-2.5">
-          <SkeletonBlock className="h-7 w-7 rounded-lg" />
-          <div className="space-y-1.5">
-            <SkeletonBlock className="h-3.5 w-36" />
-            <SkeletonBlock className="h-3 w-24" />
-          </div>
-        </div>
-        <SkeletonBlock className="h-7 w-20 rounded-lg" />
-      </div>
+      <div className="h-6 w-6 animate-spin rounded-full border-2 border-orbit-border border-t-orbit-teal" />
+      <span className="text-[13px] font-medium">{label}</span>
     </div>
   );
 }

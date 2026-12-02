@@ -407,12 +407,24 @@ export function IntegrationManageModal({
       }
 
       if (data.connectUrl) {
-        setConnectUrl(data.connectUrl);
+        let safeHref: string | null = null;
+        try {
+          const parsed = new URL(data.connectUrl);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            safeHref = parsed.toString();
+          }
+        } catch {
+          safeHref = null;
+        }
+        if (!safeHref) {
+          setConnectError(`Received invalid OAuth URL for ${integration.name}.`);
+          return;
+        }
+        setConnectUrl(safeHref);
         setConnectMessage(
           data.message ||
-            `Complete ${integration.name} authorization in the opened tab, then click Sync now.`
+            `Open the ${integration.name} authorization link below in a new tab, complete consent, then click Sync now.`
         );
-        window.open(data.connectUrl, 'orbit_oauth', 'width=620,height=720');
         onNotify?.(`OAuth link ready for ${integration.name}`);
       } else if (data.connected) {
         onMarkConnected?.(integration.id, true, 'Live connected');
@@ -657,10 +669,10 @@ export function IntegrationManageModal({
                 href={connectUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-orbit-teal underline"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-orbit-teal-strong px-3.5 py-2 text-[12.5px] font-medium text-white transition-opacity hover:opacity-90"
               >
-                <span>Open auth link</span>
-                <ExternalLink className="h-3 w-3" />
+                <span>Open authorization page</span>
+                <ExternalLink className="h-3.5 w-3.5" />
               </a>
             )}
           </div>
@@ -1305,11 +1317,18 @@ export function RequestIntegrationModal({
   );
 }
 
-export function FeedbackModal({ onClose }: { onClose: () => void }) {
+export function FeedbackModal({
+  supabaseToken,
+  onClose,
+}: {
+  supabaseToken?: string | null;
+  onClose: () => void;
+}) {
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
+  const [persistedCloud, setPersistedCloud] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1320,7 +1339,10 @@ export function FeedbackModal({ onClose }: { onClose: () => void }) {
     try {
       const res = await fetch('/api/feedback', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(supabaseToken ? { Authorization: `Bearer ${supabaseToken}` } : {}),
+        },
         body: JSON.stringify({ message: trimmed }),
       });
       const data = await res.json().catch(() => null);
@@ -1328,6 +1350,7 @@ export function FeedbackModal({ onClose }: { onClose: () => void }) {
         setError(data?.error || 'Could not submit feedback right now.');
         return;
       }
+      setPersistedCloud(Boolean(data?.persistedToSupabase));
       setSent(true);
     } catch {
       setError('Unable to reach server to submit feedback.');
@@ -1346,7 +1369,10 @@ export function FeedbackModal({ onClose }: { onClose: () => void }) {
         <div className="space-y-4">
           <div className="flex items-center gap-2.5 rounded-xl bg-orbit-teal-soft p-4 text-[13.5px] font-medium text-orbit-teal">
             <Check className="h-4 w-4 shrink-0" />
-            <span>Feedback submitted. Thank you.</span>
+            <span>
+              Feedback submitted. Thank you.
+              {persistedCloud ? ' Saved to workspace cloud.' : ''}
+            </span>
           </div>
           <div className="flex justify-end">
             <button

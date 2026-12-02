@@ -20,15 +20,10 @@ export function shouldShowLibrarySkeleton(
 }
 
 export function shouldShowResponseSkeleton(
-  message: Pick<ChatMessage, 'role' | 'isStreaming' | 'content'>,
-  isPaused: boolean
+  _message: Pick<ChatMessage, 'role' | 'isStreaming' | 'content'>,
+  _isPaused: boolean
 ): boolean {
-  return (
-    message.role === 'assistant' &&
-    Boolean(message.isStreaming) &&
-    message.content.trim().length === 0 &&
-    !isPaused
-  );
+  return false;
 }
 
 export function getLibrarySkeletonCount(viewMode: 'grid' | 'list'): number {

@@ -29,13 +29,18 @@ import {
   validateComposioToolSlug,
 } from './src/utils/composio.ts';
 import {
+  appendRunHistoryForUser,
   ensureSupabaseSchema,
   getSupabaseConfigStatus,
   getSupabasePublicConfig,
+  loadFeedbackForUser,
+  loadRunHistoryForUser,
   loadWorkspaceStateForUser,
   probeSupabaseSchemaReady,
   sanitizeWorkspacePayload,
+  saveFeedbackToSupabase,
   saveWorkspaceStateForUser,
+  syncSchedulerRecordsForUser,
   verifySupabaseUser,
 } from './src/server/supabaseStore.ts';
 import {
@@ -1713,15 +1718,32 @@ async function startServer() {
   });
   backgroundScheduler.startLoop(5_000);
 
-  app.get('/api/schedules/state', (_req: Request, res: Response) => {
+  app.get('/api/schedules/state', async (req: Request, res: Response) => {
     const snap = backgroundScheduler.getSnapshot(new Date());
+    const user = await verifySupabaseUser(req.headers.authorization);
+    let runHistory = snap.runHistory;
+    if (user) {
+      const cloudRuns = await loadRunHistoryForUser(user.userId);
+      if (cloudRuns.length > 0) {
+        const byId = new Map(cloudRuns.map((entry) => [entry.id, entry]));
+        for (const entry of snap.runHistory) {
+          if (!byId.has(entry.id)) {
+            byId.set(entry.id, entry);
+          }
+        }
+        runHistory = Array.from(byId.values())
+          .sort((a, b) => String(b.executedAt).localeCompare(String(a.executedAt)))
+          .slice(0, 50);
+      }
+    }
     return res.json({
       ok: true,
       ...snap,
+      runHistory,
     });
   });
 
-  app.post('/api/schedules/sync', (req: Request, res: Response) => {
+  app.post('/api/schedules/sync', async (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
       string,
       unknown
@@ -1741,6 +1763,15 @@ async function startServer() {
       automations,
       workspaceFiles,
     });
+
+    const user = await verifySupabaseUser(req.headers.authorization);
+    if (user) {
+      await syncSchedulerRecordsForUser(user.userId, {
+        schedules: snap.schedules,
+        automations: snap.automations,
+      });
+    }
+
     return res.json({
       ok: true,
       ...snap,
@@ -1769,6 +1800,16 @@ async function startServer() {
       'manual',
       new Date()
     );
+
+    const user = await verifySupabaseUser(req.headers.authorization);
+    if (user) {
+      const snap = backgroundScheduler.getSnapshot(new Date());
+      await syncSchedulerRecordsForUser(user.userId, {
+        schedules: snap.schedules,
+        runHistory: snap.runHistory.slice(0, 5),
+      });
+    }
+
     return res.json(result);
   });
 
@@ -1813,10 +1854,19 @@ async function startServer() {
       },
     });
 
+    const snapshot = backgroundScheduler.getSnapshot(new Date());
+    const user = await verifySupabaseUser(req.headers.authorization);
+    if (user) {
+      await syncSchedulerRecordsForUser(user.userId, {
+        automations: snapshot.automations,
+        runHistory: snapshot.runHistory.slice(0, 10),
+      });
+    }
+
     return res.json({
       ok: true,
       ...execution,
-      snapshot: backgroundScheduler.getSnapshot(new Date()),
+      snapshot,
     });
   });
 
@@ -1845,10 +1895,18 @@ async function startServer() {
         meetingNotes,
       },
     });
+    const snapshot = backgroundScheduler.getSnapshot(new Date());
+    const user = await verifySupabaseUser(req.headers.authorization);
+    if (user) {
+      await syncSchedulerRecordsForUser(user.userId, {
+        automations: snapshot.automations,
+        runHistory: snapshot.runHistory.slice(0, 10),
+      });
+    }
     return res.json({
       ok: true,
       ...execution,
-      snapshot: backgroundScheduler.getSnapshot(new Date()),
+      snapshot,
     });
   });
 
@@ -1888,25 +1946,67 @@ async function startServer() {
         meetingTitle: meetingTitle || undefined,
       },
     });
+
+    const user = await verifySupabaseUser(req.headers.authorization);
+    if (user) {
+      const snap = backgroundScheduler.getSnapshot(new Date());
+      await appendRunHistoryForUser(user.userId, snap.runHistory.slice(0, 5));
+    }
+
     return res.json(result);
   });
 
-  app.post('/api/feedback', (req: Request, res: Response) => {
+  app.get('/api/feedback', async (req: Request, res: Response) => {
+    const status = getSupabaseConfigStatus();
+    if (!status.configured) {
+      return res.json({ ok: true, items: [], persistedToSupabase: false });
+    }
+    const user = await verifySupabaseUser(req.headers.authorization);
+    if (!user) {
+      return res.status(401).json({
+        ok: false,
+        authRequired: true,
+        error: 'Sign in with Supabase Auth to view submitted feedback.',
+      });
+    }
+    const items = await loadFeedbackForUser(user.userId);
+    return res.json({ ok: true, items, persistedToSupabase: true });
+  });
+
+  app.post('/api/feedback', async (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
       string,
       unknown
     >;
     const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const category =
+      typeof body.category === 'string' && body.category.trim()
+        ? body.category.trim().slice(0, 60)
+        : 'general';
     if (!message || message.length > 4000) {
       return res.status(400).json({
         ok: false,
         error: 'Feedback message must be between 1 and 4000 characters.',
       });
     }
+
+    const id = `fb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const receivedAt = new Date().toISOString();
+    const user = await verifySupabaseUser(req.headers.authorization);
+    const { persisted } = await saveFeedbackToSupabase({
+      id,
+      userId: user?.userId ?? null,
+      userEmail: user?.email ?? null,
+      category,
+      message,
+      createdAt: receivedAt,
+    });
+
     return res.json({
       ok: true,
-      id: `fb-${Date.now()}`,
-      receivedAt: new Date().toISOString(),
+      id,
+      receivedAt,
+      persistedToSupabase: persisted,
     });
   });
 

@@ -4,6 +4,7 @@ import {
   getSupabaseConfigStatus,
   getSupabasePublicConfig,
   sanitizeWorkspacePayload,
+  saveFeedbackToSupabase,
 } from './supabaseStore.ts';
 
 test('getSupabaseConfigStatus and getSupabasePublicConfig reflect env presence without leaking service key', () => {
@@ -81,20 +82,64 @@ test('getSupabaseConfigStatus and getSupabasePublicConfig reflect env presence w
   }
 });
 
-test('sanitizeWorkspacePayload validates input types and caps array sizes', () => {
+test('sanitizeWorkspacePayload validates input types, notifications, runHistory, and tabsState bounds', () => {
   assert.equal(sanitizeWorkspacePayload(null), null);
   assert.equal(sanitizeWorkspacePayload([]), null);
   assert.equal(sanitizeWorkspacePayload('invalid'), null);
 
   const oversizedTasks = Array.from({ length: 130 }, (_, i) => ({ id: `t-${i}` }));
+  const oversizedNotifs = Array.from({ length: 70 }, (_, i) => ({ id: `n-${i}`, title: 'Notice' }));
+  const oversizedRuns = Array.from({ length: 75 }, (_, i) => ({ id: `r-${i}`, title: 'Run' }));
+  const oversizedTabs = Array.from({ length: 30 }, (_, i) => ({ id: `tab-${i}`, view: 'tasks' }));
+  const manySessions = Object.fromEntries(
+    Array.from({ length: 30 }, (_, i) => [`tab-${i}`, { promptValue: `p-${i}` }])
+  );
+
   const clean = sanitizeWorkspacePayload({
     recentTasks: oversizedTasks,
     schedules: 'not-an-array',
+    notifications: oversizedNotifs,
+    runHistory: oversizedRuns,
+    tabsState: {
+      tabs: oversizedTabs,
+      activeTabId: '  tab-1  ',
+      sessionsByTabId: manySessions,
+    },
     settings: { privacy: { confirmExternalActions: true } },
   });
 
   assert.ok(clean);
   assert.equal(clean.recentTasks.length, 100);
   assert.deepEqual(clean.schedules, []);
+  assert.equal(clean.notifications?.length, 50);
+  assert.equal(clean.runHistory?.length, 50);
+  assert.equal(clean.tabsState?.tabs?.length, 20);
+  assert.equal(clean.tabsState?.activeTabId, 'tab-1');
+  assert.equal(Object.keys(clean.tabsState?.sessionsByTabId ?? {}).length, 20);
   assert.deepEqual(clean.settings.privacy, { confirmExternalActions: true });
+});
+
+test('saveFeedbackToSupabase returns persisted:false gracefully when Supabase is not configured', async () => {
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevService = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevSecret = process.env.SUPABASE_SECRET_KEY;
+
+  try {
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
+
+    const result = await saveFeedbackToSupabase({
+      id: 'fb-test-1',
+      message: 'Great workspace flow',
+    });
+    assert.deepEqual(result, { persisted: false });
+  } finally {
+    if (prevUrl !== undefined) process.env.SUPABASE_URL = prevUrl;
+    else delete process.env.SUPABASE_URL;
+    if (prevService !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevService;
+    else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (prevSecret !== undefined) process.env.SUPABASE_SECRET_KEY = prevSecret;
+    else delete process.env.SUPABASE_SECRET_KEY;
+  }
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import {
   AtSign,
   Calendar,
@@ -36,9 +36,12 @@ import {
   parseVoiceCommand,
   SpeechRecognitionInstance,
 } from '../../utils/voiceCommands';
-import { ArtifactCanvasPane } from '../ArtifactCanvasPane';
 import { ChatThread } from '../ChatThread';
-import { TasksViewSkeleton } from '../Skeletons';
+import { TasksViewSkeleton, ViewSuspenseFallback } from '../Skeletons';
+
+const ArtifactCanvasPane = React.lazy(() =>
+  import('../ArtifactCanvasPane').then((m) => ({ default: m.ArtifactCanvasPane }))
+);
 
 interface TasksViewProps {
   promptValue: string;
@@ -984,19 +987,21 @@ export function TasksView({
             /* Canvas Mode: Task is done directly in Canvas */
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-orbit-surface">
               <div className="min-h-0 flex-1 overflow-hidden">
-                <ArtifactCanvasPane
-                  artifact={liveArtifact}
-                  integrations={integrations}
-                  isRevising={isRevisingArtifact}
-                  onUpdateArtifact={onUpdateArtifact}
-                  onReviseArtifact={onReviseArtifact}
-                  onSaveToLibrary={onSaveArtifactToLibrary}
-                  onShareArtifact={onShareArtifact}
-                  onOpenIntegrations={onOpenIntegrations}
-                  onClose={() => onToggleCanvasMode?.()}
-                  onNotify={onNotify}
-                  supabaseToken={supabaseToken}
-                />
+                <Suspense fallback={<ViewSuspenseFallback label="Loading Canvas editor..." />}>
+                  <ArtifactCanvasPane
+                    artifact={liveArtifact}
+                    integrations={integrations}
+                    isRevising={isRevisingArtifact}
+                    onUpdateArtifact={onUpdateArtifact}
+                    onReviseArtifact={onReviseArtifact}
+                    onSaveToLibrary={onSaveArtifactToLibrary}
+                    onShareArtifact={onShareArtifact}
+                    onOpenIntegrations={onOpenIntegrations}
+                    onClose={() => onToggleCanvasMode?.()}
+                    onNotify={onNotify}
+                    supabaseToken={supabaseToken}
+                  />
+                </Suspense>
               </div>
 
               <div className="border-t border-orbit-border-soft bg-orbit-canvas px-3 py-2 sm:px-8 sm:py-3">

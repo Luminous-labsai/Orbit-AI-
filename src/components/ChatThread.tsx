@@ -14,10 +14,8 @@ import {
   Users,
 } from 'lucide-react';
 import { ArtifactItem, ChatMessage } from '../types/orbit';
-import { shouldShowResponseSkeleton } from '../utils/loadingState';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { OrbitLogo } from './OrbitIcons';
-import { ChatResponseSkeleton } from './Skeletons';
 
 interface ChatThreadProps {
   messages: ChatMessage[];
@@ -353,9 +351,6 @@ export function ChatThread({
 
             {/* Main Markdown Content */}
             <div className="pl-0.5">
-              {shouldShowResponseSkeleton(msg, isPaused) && (
-                <ChatResponseSkeleton />
-              )}
               {msg.content.trim().length > 0 && (
                 <MarkdownRenderer
                   content={msg.content}
