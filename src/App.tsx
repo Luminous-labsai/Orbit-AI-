@@ -149,7 +149,27 @@ import {
   ReviewModal,
 } from './components/Modals';
 
+const ANON_WORKSPACE_STORAGE_KEY = 'orbit_anon_workspace_id';
+
+function getOrCreateAnonWorkspaceId(): string {
+  try {
+    const existing = window.localStorage.getItem(ANON_WORKSPACE_STORAGE_KEY)?.trim() ?? '';
+    if (/^[a-zA-Z0-9_-]{16,64}$/.test(existing)) {
+      return existing;
+    }
+    const generated =
+      typeof window.crypto?.randomUUID === 'function'
+        ? `ws_${window.crypto.randomUUID().replace(/-/g, '')}`
+        : `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}`;
+    window.localStorage.setItem(ANON_WORKSPACE_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `ws_fallback_${Date.now().toString(36)}_orbit`;
+  }
+}
+
 export default function App() {
+  const [anonWorkspaceId] = useState<string>(() => getOrCreateAnonWorkspaceId());
   const [initialSnapshot] = useState(() => loadWorkspaceFromStorage());
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() =>
@@ -422,15 +442,23 @@ export default function App() {
     automationsRef.current = automations;
   }, [automations]);
 
+  const getCloudAuthHeaders = (
+    tokenOverride?: string | null
+  ): Record<string, string> => {
+    const token = tokenOverride ?? supabaseTokenRef.current;
+    return token
+      ? { Authorization: `Bearer ${token}` }
+      : { 'X-Orbit-Workspace-Id': anonWorkspaceId };
+  };
+
   // Sync schedules, automations, and workspace file summaries to server background scheduler
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const token = supabaseTokenRef.current;
       void fetch('/api/schedules/sync', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...getCloudAuthHeaders(),
         },
         body: JSON.stringify({
           schedules,
@@ -467,9 +495,8 @@ export default function App() {
   useEffect(() => {
     const pollSchedulerState = async () => {
       try {
-        const token = supabaseTokenRef.current;
         const res = await fetch('/api/schedules/state', {
-          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          headers: getCloudAuthHeaders(),
         });
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
@@ -758,6 +785,13 @@ export default function App() {
       if (!res.ok) return;
       const status = (await res.json()) as SupabaseStatusSummary;
       setSupabaseStatus(status);
+      if (
+        status.configured &&
+        !supabaseTokenRef.current &&
+        !hasLoadedCloudWorkspaceRef.current
+      ) {
+        void loadCloudWorkspace(null);
+      }
     } catch {
       // Keep running in local mode if status probe fails
     }
@@ -795,15 +829,15 @@ export default function App() {
     tokenOverride?: string | null,
     quiet = true
   ) => {
-    const token = tokenOverride ?? supabaseToken;
-    if (!token) return;
+    const token = tokenOverride ?? supabaseTokenRef.current;
+    if (!token && !anonWorkspaceId) return;
     setSupabaseSyncing(true);
     try {
       const res = await fetch('/api/workspace/state', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          ...getCloudAuthHeaders(token),
         },
         body: JSON.stringify(buildWorkspaceSnapshot()),
       });
@@ -827,11 +861,12 @@ export default function App() {
     }
   };
 
-  const loadCloudWorkspace = async (token: string) => {
+  const loadCloudWorkspace = async (token: string | null) => {
+    if (!token && !anonWorkspaceId) return;
     setSupabaseSyncing(true);
     try {
       const res = await fetch('/api/workspace/state', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: getCloudAuthHeaders(token),
       });
       if (!res.ok) return;
       const data = (await res.json()) as {
@@ -917,7 +952,10 @@ export default function App() {
             })
           );
         }
-        if (data.state.tabsState) {
+        const hasActiveLocalStream = Object.values(sessionsRef.current).some((s) =>
+          s.messages.some((m) => m.isStreaming)
+        );
+        if (data.state.tabsState && !hasActiveLocalStream) {
           const cloudTabs = Array.isArray(data.state.tabsState.tabs)
             ? data.state.tabsState.tabs.filter(
                 (t): t is WorkspaceTab =>
@@ -1071,7 +1109,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!supabaseToken || !hasLoadedCloudWorkspaceRef.current) return;
+    const canSyncCloud = Boolean(
+      supabaseToken || (supabaseStatus?.configured && anonWorkspaceId)
+    );
+    if (!canSyncCloud || !hasLoadedCloudWorkspaceRef.current) return;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1085,6 +1126,8 @@ export default function App() {
     };
   }, [
     supabaseToken,
+    supabaseStatus?.configured,
+    anonWorkspaceId,
     recentTasks,
     schedules,
     automations,
@@ -1362,9 +1405,33 @@ export default function App() {
 
     let targetWords = planned.assistantMessage.content.split(' ');
     let liveSwapped = false;
+    let hasLiveTextDeltas = false;
+    let liveTextBuffer = '';
     let streamAbortedWithError = false;
     const webSearchEnabled =
       integrations.find((i) => i.id === 'int-web-search')?.connected ?? true;
+
+    const finalizeCompletedRun = (finalResponseText: string) => {
+      setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
+      const finishedTitle =
+        sessionsRef.current[targetTabId]?.activeTask?.title || planned.activeTask.title;
+      pushNotification(`Completed "${finishedTitle}"`, {
+        targetView: 'tasks',
+        targetTaskId: conversationTaskId,
+      });
+
+      if (isMeetingEndedPrompt(promptText)) {
+        void triggerAutomationsForEvent('meeting_ended', {
+          meetingTitle: finishedTitle,
+          meetingNotes: finalResponseText.slice(0, 3500),
+        });
+      } else if (!isCasualChat) {
+        void triggerAutomationsForEvent('task_completed', {
+          taskTitle: finishedTitle,
+          taskSummary: finalResponseText.slice(0, 1500),
+        });
+      }
+    };
 
     let cursor = 0;
     const beginStreaming = () => {
@@ -1378,7 +1445,8 @@ export default function App() {
       }
       streamTimersByTabRef.current[targetTabId] = window.setInterval(() => {
         if (pausedByTabRef.current[targetTabId]) return;
-        cursor = Math.min(targetWords.length, cursor + 8);
+        const stepWords = Math.max(8, Math.ceil(targetWords.length / 45));
+        cursor = Math.min(targetWords.length, cursor + stepWords);
         const partial = targetWords.slice(0, cursor).join(' ');
         const done = cursor >= targetWords.length;
 
@@ -1416,26 +1484,7 @@ export default function App() {
             window.clearInterval(streamTimersByTabRef.current[targetTabId]!);
             streamTimersByTabRef.current[targetTabId] = null;
           }
-          setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
-          const finishedTitle =
-            sessionsRef.current[targetTabId]?.activeTask?.title || planned.activeTask.title;
-          const finalResponseText = targetWords.join(' ').trim();
-          pushNotification(`Completed "${finishedTitle}"`, {
-            targetView: 'tasks',
-            targetTaskId: conversationTaskId,
-          });
-
-          if (isMeetingEndedPrompt(promptText)) {
-            void triggerAutomationsForEvent('meeting_ended', {
-              meetingTitle: finishedTitle,
-              meetingNotes: finalResponseText.slice(0, 3500),
-            });
-          } else if (!isCasualChat) {
-            void triggerAutomationsForEvent('task_completed', {
-              taskTitle: finishedTitle,
-              taskSummary: finalResponseText.slice(0, 1500),
-            });
-          }
+          finalizeCompletedRun(targetWords.join(' ').trim());
         }
       }, 45);
     };
@@ -1512,13 +1561,20 @@ export default function App() {
         ? liveData.reasoningSteps
         : undefined;
 
+      const finishImmediately = hasLiveTextDeltas;
+
       updateTabSession(targetTabId, (prev) => ({
         ...prev,
         messages: prev.messages.map((m) =>
           m.id === streamingMsg.id
             ? {
                 ...m,
-                content: m.isStreaming ? m.content : liveText,
+                content: finishImmediately
+                  ? liveText
+                  : m.isStreaming
+                  ? m.content
+                  : liveText,
+                isStreaming: finishImmediately ? false : m.isStreaming,
                 citations: liveCitations,
                 toolCalls: liveTools,
                 swarmAgents: liveSwarm ?? m.swarmAgents,
@@ -1543,7 +1599,7 @@ export default function App() {
             toolCalls: liveTools,
             swarmAgents: liveSwarm ?? prev.activeTask.swarmAgents,
           },
-          2
+          finishImmediately ? 3 : 2
         ),
         ...(updatedArtifact
           ? {
@@ -1554,19 +1610,22 @@ export default function App() {
               activeArtifact: updatedArtifact,
             }
           : {}),
-        ...(switchCanvasNow
+        ...(finishImmediately && wantsCanvas && window.innerWidth >= 1024
+          ? { rightPaneMode: 'artifact' as const }
+          : switchCanvasNow
           ? { canvasMode: true, rightPaneMode: 'artifact' as const }
           : {}),
       }));
       clearTabTimers(targetTabId);
-      beginStreaming();
+      if (finishImmediately) {
+        finalizeCompletedRun(liveText.trim());
+      } else {
+        beginStreaming();
+      }
     };
 
-    const preStreamTimer = window.setTimeout(
-      beginStreaming,
-      geminiActive ? 120000 : 480
-    );
     if (!geminiActive) {
+      const preStreamTimer = window.setTimeout(beginStreaming, 480);
       const t1 = window.setTimeout(() => {
         if (!pausedByTabRef.current[targetTabId]) {
           updateTabSession(targetTabId, (prev) => ({
@@ -1585,7 +1644,7 @@ export default function App() {
       }, 750);
       stepTimersByTabRef.current[targetTabId] = [preStreamTimer, t1, t2];
     } else {
-      stepTimersByTabRef.current[targetTabId] = [preStreamTimer];
+      stepTimersByTabRef.current[targetTabId] = [];
     }
 
     try {
@@ -1638,6 +1697,7 @@ export default function App() {
             reasoningSteps?: ReasoningStep[];
             swarmAgents?: SwarmSubAgent[];
             toolCalls?: ToolCallItem[];
+            delta?: string;
             payload?: Record<string, unknown>;
             error?: string;
           };
@@ -1680,6 +1740,22 @@ export default function App() {
                 ...prev.activeTask,
                 toolCalls: event.toolCalls,
               },
+            }));
+          } else if (
+            event.type === 'text_delta' &&
+            typeof event.delta === 'string' &&
+            event.delta.length > 0
+          ) {
+            hasLiveTextDeltas = true;
+            liveTextBuffer += event.delta;
+            updateTabSession(targetTabId, (prev) => ({
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === streamingMsg.id
+                  ? { ...m, content: liveTextBuffer, isStreaming: true }
+                  : m
+              ),
+              activeTask: advanceTaskStep(prev.activeTask, 2),
             }));
           } else if (event.type === 'result' && event.payload) {
             receivedTerminalEvent = true;
@@ -2193,12 +2269,11 @@ export default function App() {
     if (matchingRules.length === 0) return;
 
     try {
-      const token = supabaseTokenRef.current;
       const res = await fetch('/api/automations/event', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...getCloudAuthHeaders(),
         },
         body: JSON.stringify({
           eventType,
@@ -2431,12 +2506,11 @@ export default function App() {
       .slice(0, 3)
       .map((f) => f.name);
 
-    const token = supabaseTokenRef.current;
     void fetch('/api/schedules/run', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...getCloudAuthHeaders(),
       },
       body: JSON.stringify({
         id: item.id,
@@ -2988,13 +3062,11 @@ export default function App() {
                     .slice(0, 3)
                     .map((f) => f.name);
                   const sampleFile = libraryFilesRef.current[0];
-                  const token = supabaseTokenRef.current;
-
                   void fetch('/api/automations/trigger', {
                     method: 'POST',
                     headers: {
                       'Content-Type': 'application/json',
-                      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                      ...getCloudAuthHeaders(),
                     },
                     body: JSON.stringify({
                       ruleId: rule.id,

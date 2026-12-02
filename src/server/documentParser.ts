@@ -362,7 +362,10 @@ export function buildGeminiRequestFromBody(params: {
       : '',
     activeArtifactBlock,
     liveAppContext,
-    'Maintain natural continuity with the conversation history. Never invent tool results or file contents that were not provided.',
+    'Follow all user-requested steps, numbering, and constraints in strict sequence. If the user explicitly instructs you not to write custom code (or specifies "without writing custom code"), obey strictly and omit code blocks/scripts.',
+    'When external research or web tools (`web_search`, `fetch_webpage`, `lookup_cbn_exchange_rate`) are available and the request involves current laws, tax statutes, regulatory rates, or historical exchange rates, actively run `web_search` on the specific legal/regulatory rules (and `fetch_webpage` on relevant direct publisher articles if needed) plus `lookup_cbn_exchange_rate` for historical FX rates rather than relying on memory. Batch independent `lookup_cbn_exchange_rate` and `web_search` calls together in parallel (avoid repeating redundant searches) so research completes cleanly in 1–2 rounds.',
+    'When performing financial, accounting, or tax reconciliations, maintain one consistent valuation basis across all sections (clearly separating accrual/invoice base from cash receipts and FX/bank charges), and actively use `calculate` and a single final `reconcile_ledger` call once all line items are classified so every itemized row sums exactly to the reported totals (`Net Taxable Profit = Adjusted Gross Revenue - Total Allowable Deductions`, with Eliminated Transfers and Disallowed Expenses excluded).',
+    'Maintain natural continuity with the conversation history and never invent tool results or file contents that were not provided.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -455,7 +458,7 @@ export function buildGeminiRequestFromBody(params: {
     !isCasualTurn &&
     (mode === 'research' ||
       mode === 'swarm' ||
-      /\b(search|web|latest|news|current|today|price|pricing|weather|research|look up|find online|verify|fact|compare|comparison|benchmark|competitor|aws|gcp|azure|cloud|market|2025|2026|docs|documentation|who won|score|stock)\b/i.test(
+      /\b(search|web|latest|news|current|today|price|pricing|weather|research|look\s*up|find\s+online|verify|fact|compar\w*|benchmark|competitor|aws|gcp|azure|cloud|market|2025|2026|docs|documentation|who\s+won|score|stock|exchange\s*rate|fx\s*rate|cbn|central\s*bank|tax|statute|legislation|regulation|vat|wht|withholding|firs|lirs|historical|reconcil\w*|ledger|invoice|bank\s+statement)\b/i.test(
         prompt
       ));
 

@@ -321,6 +321,38 @@ export async function verifySupabaseUser(
   }
 }
 
+const ANON_WORKSPACE_ID_PATTERN = /^[a-zA-Z0-9_-]{16,64}$/;
+
+export interface WorkspaceOwnerResolution {
+  ownerId: string;
+  email: string | null;
+  isAnonymous: boolean;
+}
+
+export function resolveWorkspaceOwnerId(
+  authUser: { userId: string; email: string | null } | null,
+  anonHeader: string | string[] | undefined
+): WorkspaceOwnerResolution | null {
+  if (authUser?.userId) {
+    return {
+      ownerId: authUser.userId,
+      email: authUser.email,
+      isAnonymous: false,
+    };
+  }
+  const raw = Array.isArray(anonHeader) ? anonHeader[0] : anonHeader;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!ANON_WORKSPACE_ID_PATTERN.test(trimmed)) {
+    return null;
+  }
+  return {
+    ownerId: `anon:${trimmed}`,
+    email: null,
+    isAnonymous: true,
+  };
+}
+
 function sanitizeTabsState(raw: unknown): WorkspaceTabsStateSnapshot | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return undefined;

@@ -564,7 +564,12 @@ export function buildUpdatedLiveArtifact(params: {
   const lower = promptText.toLowerCase();
   const hasFencedCode = /```[a-zA-Z0-9_-]*\r?\n[\s\S]+?```/.test(liveText);
   const explicitlyWantsSlides = /\b(slide|slides|deck|presentation|pitch deck)\b/i.test(lower);
+  const prohibitsCode =
+    /\b(?:without|no|don't|do\s+not|never|avoid)\s+(?:writing\s+|generating\s+|creating\s+|any\s+|custom\s+)*code\b/i.test(
+      lower
+    );
   const explicitlyWantsCode =
+    !prohibitsCode &&
     /\b(typescript|javascript|python|sql|bash|script|function|snippet|refactor|component|algorithm|jsdoc|html|svg|code)\b|write\s+(a\s+|the\s+)?code\b|source\s+code/i.test(
       lower
     );

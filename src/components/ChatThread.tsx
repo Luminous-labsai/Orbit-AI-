@@ -5,15 +5,18 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FileText,
   Layers,
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  Table2,
   Terminal,
   Users,
 } from 'lucide-react';
 import { ArtifactItem, ChatMessage } from '../types/orbit';
+import { extractMarkdownTablesToCsv } from '../utils/agentEngine';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { OrbitLogo } from './OrbitIcons';
 
@@ -60,6 +63,40 @@ export function ChatThread({
     setCopiedId(msg.id);
     onNotify('Copied response to clipboard');
     window.setTimeout(() => setCopiedId(null), 1800);
+  };
+
+  const triggerBlobDownload = (content: string, mimeType: string, fileName: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExportMarkdown = (msg: ChatMessage) => {
+    const slug = (activeArtifact?.title || 'orbit-report')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 40) || 'orbit-report';
+    triggerBlobDownload(msg.content, 'text/markdown;charset=utf-8', `${slug}.md`);
+    onNotify('Exported report (.md)');
+  };
+
+  const handleExportCsv = (msg: ChatMessage) => {
+    const { csv, tableCount } = extractMarkdownTablesToCsv(msg.content);
+    if (tableCount === 0 || !csv) return;
+    const slug = (activeArtifact?.title || 'orbit-tables')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 40) || 'orbit-tables';
+    triggerBlobDownload(csv, 'text/csv;charset=utf-8', `${slug}.csv`);
+    onNotify(`Exported ${tableCount} table${tableCount === 1 ? '' : 's'} (.csv)`);
   };
 
   return (
@@ -552,7 +589,7 @@ export function ChatThread({
 
             {/* Message Action Bar */}
             {!msg.isStreaming && (
-              <div className="flex items-center gap-1 pt-0.5">
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
                 <button
                   type="button"
                   onClick={() => handleCopy(msg)}
@@ -565,6 +602,26 @@ export function ChatThread({
                   )}
                   <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportMarkdown(msg)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+                  title="Download report as Markdown (.md)"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Export .md</span>
+                </button>
+                {extractMarkdownTablesToCsv(msg.content).tableCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleExportCsv(msg)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+                    title="Download report tables as CSV (.csv)"
+                  >
+                    <Table2 className="h-3.5 w-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onRegenerateMessage(msg.id)}

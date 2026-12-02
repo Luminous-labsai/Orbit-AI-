@@ -283,7 +283,11 @@ export function MarkdownRenderer({
 
         if (block.type === 'ordered-list' && block.items) {
           return (
-            <ol key={index} className="list-decimal space-y-1.5 pl-5 text-orbit-ink-body">
+            <ol
+              key={index}
+              start={block.start ?? 1}
+              className="list-decimal space-y-1.5 pl-5 text-orbit-ink-body"
+            >
               {block.items.map((item, idx) => (
                 <li key={idx} className="pl-1">
                   {renderInlineMarkdown(item, citations, onClickCitation)}

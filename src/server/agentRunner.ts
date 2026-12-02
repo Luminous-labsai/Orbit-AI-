@@ -15,12 +15,17 @@ import {
   extractThoughtAndTextFromResponse,
   type GeminiContentTurn,
 } from './documentParser.ts';
+import {
+  executeOrbitWebFunctionCall,
+  ORBIT_WEB_FUNCTION_DECLARATIONS,
+} from './liveWebTools.ts';
 
 export interface AgentStreamEvent {
-  type: 'reasoning_update' | 'swarm_update' | 'tool_call' | 'result' | 'error';
+  type: 'reasoning_update' | 'swarm_update' | 'tool_call' | 'text_delta' | 'result' | 'error';
   reasoningSteps?: ReasoningStep[];
   swarmAgents?: SwarmSubAgent[];
   toolCalls?: ToolCallItem[];
+  delta?: string;
   payload?: Record<string, unknown>;
   error?: string;
 }
@@ -85,6 +90,365 @@ function formatGroundingCitations(response: GenerateContentResponse): {
   return { links, searchQueries: queries };
 }
 
+function isTransientOrUnsupportedGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /429|503|404|RESOURCE_EXHAUSTED|UNAVAILABLE|NOT_FOUND|quota|high demand|timed out|thinking|includeThoughts|tool|url_context|empty response/i.test(
+    msg
+  );
+}
+
+async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(
+        () => reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`)),
+        timeoutMs
+      )
+    ),
+  ]);
+}
+
+interface StreamedTurnResult {
+  text: string;
+  thoughtProcess?: string;
+  functionCalls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>;
+  rawModelParts: Array<Record<string, unknown>>;
+  response: GenerateContentResponse;
+}
+
+async function consumeGeminiStreamRound(
+  ai: GoogleGenAI,
+  params: {
+    model: string;
+    contents: Array<Record<string, unknown>> | GeminiContentTurn[];
+    config: Record<string, unknown>;
+    timeoutMs: number;
+    allowLiveTextDelta: boolean;
+    onTextDelta?: (delta: string) => void;
+  }
+): Promise<StreamedTurnResult> {
+  const { model, contents, config, timeoutMs, allowLiveTextDelta, onTextDelta } = params;
+  const stream = await runWithTimeout(
+    ai.models.generateContentStream({
+      model,
+      contents: contents as unknown as GeminiContentTurn[],
+      config,
+    }),
+    timeoutMs,
+    `Model ${model}`
+  );
+
+  const textChunks: string[] = [];
+  const thoughtChunks: string[] = [];
+  const functionCalls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }> = [];
+  const signatureOrCallParts: Array<Record<string, unknown>> = [];
+  let lastChunk: GenerateContentResponse | null = null;
+  let hasSeenFunctionCall = false;
+
+  const deadline = Date.now() + timeoutMs;
+  for await (const chunk of stream) {
+    if (Date.now() > deadline) {
+      throw new Error(`Model ${model} timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    lastChunk = chunk;
+    const candidateParts = (chunk.candidates?.[0]?.content?.parts ?? []) as Array<
+      Record<string, unknown>
+    >;
+    for (const part of candidateParts) {
+      if (part.functionCall && typeof part.functionCall === 'object') {
+        hasSeenFunctionCall = true;
+        signatureOrCallParts.push(part);
+        const fc = part.functionCall as {
+          id?: string;
+          name?: string;
+          args?: Record<string, unknown>;
+        };
+        functionCalls.push({
+          ...(fc.id ? { id: fc.id } : {}),
+          name: fc.name,
+          args: fc.args ?? {},
+        });
+      } else {
+        if (part.thoughtSignature) {
+          signatureOrCallParts.push(part);
+        }
+        if (typeof part.text === 'string' && part.text.length > 0) {
+          if (part.thought) {
+            thoughtChunks.push(part.text);
+          } else {
+            textChunks.push(part.text);
+            if (allowLiveTextDelta && !hasSeenFunctionCall) {
+              onTextDelta?.(part.text);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const finalText = textChunks.join('').trim();
+  const rawModelParts: Array<Record<string, unknown>> = [...signatureOrCallParts];
+  if (finalText && rawModelParts.length === 0) {
+    rawModelParts.push({ text: finalText });
+  }
+  const synthesizedResponse = (lastChunk ?? {}) as GenerateContentResponse;
+  return {
+    text: finalText,
+    thoughtProcess: thoughtChunks.length > 0 ? thoughtChunks.join('').trim() : undefined,
+    functionCalls,
+    rawModelParts,
+    response: synthesizedResponse,
+  };
+}
+
+async function runFunctionCallingWebLoop(
+  ai: GoogleGenAI,
+  params: {
+    contents: GeminiContentTurn[];
+    systemInstruction: string;
+    includeThoughts: boolean;
+    timeoutMs: number;
+    requireStatutorySearch?: boolean;
+    requireLedgerReconciliation?: boolean;
+    onToolCalls?: (newCalls: ToolCallItem[]) => void;
+    onTextDelta?: (delta: string) => void;
+  }
+): Promise<{
+  response: GenerateContentResponse;
+  usedModel: string;
+  executedToolCalls: ToolCallItem[];
+  citations: string[];
+  finalText: string;
+  finalThoughtProcess?: string;
+  streamedLive: boolean;
+}> {
+  const {
+    contents,
+    systemInstruction,
+    includeThoughts,
+    timeoutMs,
+    requireStatutorySearch = false,
+    requireLedgerReconciliation = false,
+    onToolCalls,
+    onTextDelta,
+  } = params;
+  const candidateConfigs: Array<{ model: string; withThoughts: boolean }> = [
+    ...(includeThoughts ? [{ model: 'gemini-2.5-flash', withThoughts: true }] : []),
+    { model: 'gemini-2.5-flash', withThoughts: false },
+    { model: 'gemini-3.1-flash-lite', withThoughts: false },
+    ...(includeThoughts ? [{ model: 'gemini-4-hydrogen', withThoughts: true }] : []),
+    { model: 'gemini-4-hydrogen', withThoughts: false },
+  ];
+
+  let lastErr: unknown;
+  for (const candidate of candidateConfigs) {
+    try {
+      const loopContents: Array<Record<string, unknown>> = contents.map((turn) => ({
+        role: turn.role,
+        parts: turn.parts,
+      }));
+      const executedToolCalls: ToolCallItem[] = [];
+      const citationSet = new Set<string>();
+      const calledToolNames = new Set<string>();
+      const accumulatedThoughts: string[] = [];
+      const config: Record<string, unknown> = {
+        systemInstruction,
+        tools: [{ functionDeclarations: ORBIT_WEB_FUNCTION_DECLARATIONS }],
+        ...(candidate.withThoughts ? { thinkingConfig: { includeThoughts: true } } : {}),
+      };
+
+      let finalResponse: GenerateContentResponse | null = null;
+      let finalText = '';
+      let streamedLive = false;
+      let verificationNudged = false;
+
+      for (let round = 0; round < 10; round++) {
+        const missingSearch = requireStatutorySearch && !calledToolNames.has('web_search');
+        const missingLedger =
+          requireLedgerReconciliation && !calledToolNames.has('reconcile_ledger');
+        const canStreamLiveThisRound =
+          (!missingSearch && !missingLedger) || verificationNudged;
+
+        let streamedInRound = false;
+        const turnResult = await consumeGeminiStreamRound(ai, {
+          model: candidate.model,
+          contents: loopContents,
+          config,
+          timeoutMs,
+          allowLiveTextDelta: canStreamLiveThisRound && Boolean(onTextDelta),
+          onTextDelta: (delta) => {
+            streamedInRound = true;
+            onTextDelta?.(delta);
+          },
+        });
+
+        if (turnResult.thoughtProcess) {
+          accumulatedThoughts.push(turnResult.thoughtProcess);
+        }
+
+        if (turnResult.functionCalls.length === 0) {
+          if ((missingSearch || missingLedger) && !verificationNudged) {
+            verificationNudged = true;
+            const missingRequirements: string[] = [];
+            if (missingSearch) {
+              missingRequirements.push(
+                'call `web_search` (and `fetch_webpage` on relevant direct publisher articles if helpful) to verify current statutory tax rates, exemptions, and penalties'
+              );
+            }
+            if (missingLedger) {
+              missingRequirements.push(
+                'call `reconcile_ledger` (and `calculate` for intermediate FX/tax math) with your categorized NGN line items so every summary total is deterministically verified'
+              );
+            }
+            loopContents.push({
+              role: 'model',
+              parts:
+                turnResult.rawModelParts.length > 0
+                  ? turnResult.rawModelParts
+                  : [{ text: turnResult.text || 'Draft check' }],
+            });
+            loopContents.push({
+              role: 'user',
+              parts: [
+                {
+                  text: `Verification required before delivering your final answer: please ${missingRequirements.join(
+                    ' and '
+                  )}, then write the complete verified report cleanly in sequence.`,
+                },
+              ],
+            });
+            continue;
+          }
+
+          if (!turnResult.text.trim()) {
+            // Force a clean tool-less synthesis turn right below if the model stopped with empty text
+            if (turnResult.rawModelParts.length > 0) {
+              loopContents.push({ role: 'model', parts: turnResult.rawModelParts });
+            }
+            loopContents.push({
+              role: 'user',
+              parts: [
+                {
+                  text: 'Please output the complete, verified final report in full now using all gathered tool results.',
+                },
+              ],
+            });
+            break;
+          }
+
+          finalResponse = turnResult.response;
+          finalText = turnResult.text;
+          streamedLive = streamedInRound;
+          break;
+        }
+
+        loopContents.push({
+          role: 'model',
+          parts:
+            turnResult.rawModelParts.length > 0
+              ? turnResult.rawModelParts
+              : turnResult.functionCalls.map((fc) => ({
+                  functionCall: {
+                    ...(fc.id ? { id: fc.id } : {}),
+                    name: fc.name,
+                    args: fc.args ?? {},
+                  },
+                })),
+        });
+
+        const roundCalls: ToolCallItem[] = [];
+        const responseParts: Array<Record<string, unknown>> = [];
+
+        const execResults = await Promise.all(
+          turnResult.functionCalls.map(async (fc) => {
+            const t0 = Date.now();
+            if (fc.name) calledToolNames.add(fc.name);
+            const exec = await executeOrbitWebFunctionCall({
+              name: fc.name,
+              args: fc.args ?? {},
+            });
+            return { fc, exec, durationMs: `${Date.now() - t0}ms` };
+          })
+        );
+
+        for (const item of execResults) {
+          item.exec.citations.forEach((c) => citationSet.add(c));
+          const tc: ToolCallItem = {
+            id: `tc-fn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            toolName: item.exec.toolName,
+            target: item.exec.target,
+            status: 'completed',
+            durationMs: item.durationMs,
+            detail: item.exec.detail,
+          };
+          executedToolCalls.push(tc);
+          roundCalls.push(tc);
+          responseParts.push({
+            functionResponse: {
+              ...(item.fc.id ? { id: item.fc.id } : {}),
+              name: item.fc.name || 'web_search',
+              response: item.exec.responsePayload,
+            },
+          });
+        }
+
+        if (roundCalls.length > 0) {
+          onToolCalls?.(roundCalls);
+        }
+        loopContents.push({ role: 'user', parts: responseParts });
+      }
+
+      if (!finalResponse || !finalText.trim()) {
+        let streamedFinal = false;
+        const turnResult = await consumeGeminiStreamRound(ai, {
+          model: candidate.model,
+          contents: loopContents,
+          config: {
+            systemInstruction,
+            ...(candidate.withThoughts ? { thinkingConfig: { includeThoughts: true } } : {}),
+          },
+          timeoutMs,
+          allowLiveTextDelta: Boolean(onTextDelta),
+          onTextDelta: (delta) => {
+            streamedFinal = true;
+            onTextDelta?.(delta);
+          },
+        });
+        if (turnResult.thoughtProcess) {
+          accumulatedThoughts.push(turnResult.thoughtProcess);
+        }
+        finalResponse = turnResult.response;
+        finalText = turnResult.text;
+        streamedLive = streamedFinal;
+      }
+
+      if (!finalText.trim()) {
+        throw new Error(`Empty response from ${candidate.model}`);
+      }
+
+      return {
+        response: finalResponse,
+        usedModel: candidate.model,
+        executedToolCalls,
+        citations: Array.from(citationSet),
+        finalText,
+        finalThoughtProcess:
+          accumulatedThoughts.length > 0 ? accumulatedThoughts.join('\n\n') : undefined,
+        streamedLive,
+      };
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientOrUnsupportedGeminiError(err)) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 180));
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('Gemini tool execution unavailable');
+}
+
 export async function callGeminiWithFallback(
   ai: GoogleGenAI,
   params: {
@@ -94,16 +458,67 @@ export async function callGeminiWithFallback(
     attachUrlContext?: boolean;
     includeThoughts?: boolean;
     timeoutMs?: number;
+    preferFunctionTools?: boolean;
+    requireStatutorySearch?: boolean;
+    requireLedgerReconciliation?: boolean;
+    onToolCalls?: (newCalls: ToolCallItem[]) => void;
+    onTextDelta?: (delta: string) => void;
   }
-): Promise<{ response: GenerateContentResponse; usedModel: string }> {
+): Promise<{
+  response: GenerateContentResponse;
+  usedModel: string;
+  customToolCalls?: ToolCallItem[];
+  customCitations?: string[];
+  streamedText?: string;
+  streamedThoughtProcess?: string;
+  streamedLive?: boolean;
+}> {
   const {
     contents,
     systemInstruction,
     attachGoogleSearch,
     attachUrlContext = false,
     includeThoughts = false,
-    timeoutMs = 28_000,
+    timeoutMs = 70_000,
+    preferFunctionTools = false,
+    requireStatutorySearch = false,
+    requireLedgerReconciliation = false,
+    onToolCalls,
+    onTextDelta,
   } = params;
+
+  const tryFunctionTools = async () => {
+    const fnLoop = await runFunctionCallingWebLoop(ai, {
+      contents,
+      systemInstruction,
+      includeThoughts,
+      timeoutMs,
+      requireStatutorySearch,
+      requireLedgerReconciliation,
+      onToolCalls,
+      onTextDelta,
+    });
+    return {
+      response: fnLoop.response,
+      usedModel: fnLoop.usedModel,
+      customToolCalls: fnLoop.executedToolCalls,
+      customCitations: fnLoop.citations,
+      streamedText: fnLoop.finalText,
+      streamedThoughtProcess: fnLoop.finalThoughtProcess,
+      streamedLive: fnLoop.streamedLive,
+    };
+  };
+
+  let lastErr: unknown;
+
+  // Route directly to workspace Function Calling tools when deterministic FX, math, or ledger reconciliation is requested
+  if (preferFunctionTools && (attachGoogleSearch || attachUrlContext)) {
+    try {
+      return await tryFunctionTools();
+    } catch (err) {
+      lastErr = err;
+    }
+  }
 
   const toolsList: Array<Record<string, unknown>> = [];
   if (attachGoogleSearch) toolsList.push({ googleSearch: {} });
@@ -118,61 +533,98 @@ export async function callGeminiWithFallback(
   const searchBaseConfig: Record<string, unknown> =
     toolsList.length > 0 ? { systemInstruction, tools: toolsList } : baseConfig;
 
-  const attempts: Array<{ model: string; config: Record<string, unknown> }> = [];
+  const searchAttempts: Array<{ model: string; config: Record<string, unknown> }> = [];
   if (toolsList.length > 0) {
     if (includeThoughts) {
-      attempts.push({ model: 'gemini-4-hydrogen', config: searchThoughtsConfig });
+      searchAttempts.push({ model: 'gemini-2.5-flash', config: searchThoughtsConfig });
     }
-    attempts.push({ model: 'gemini-4-hydrogen', config: searchBaseConfig });
+    searchAttempts.push({ model: 'gemini-2.5-flash', config: searchBaseConfig });
     if (attachUrlContext && attachGoogleSearch) {
-      attempts.push({
-        model: 'gemini-4-hydrogen',
+      searchAttempts.push({
+        model: 'gemini-2.5-flash',
         config: { systemInstruction, tools: [{ googleSearch: {} }] },
       });
     }
-    attempts.push({ model: 'gemini-3.1-flash-lite', config: searchBaseConfig });
-    attempts.push({ model: 'gemini-3.1-flash-lite', config: baseConfig });
-  } else {
-    if (includeThoughts) {
-      attempts.push({ model: 'gemini-4-hydrogen', config: thoughtsConfig });
-    }
-    attempts.push({ model: 'gemini-4-hydrogen', config: baseConfig });
-    attempts.push({ model: 'gemini-3.1-flash-lite', config: baseConfig });
+    searchAttempts.push({ model: 'gemini-3.1-flash-lite', config: searchBaseConfig });
+    searchAttempts.push({ model: 'gemini-4-hydrogen', config: searchBaseConfig });
   }
 
-  let lastErr: unknown;
-  for (let i = 0; i < attempts.length; i++) {
-    const attempt = attempts[i];
+  for (let i = 0; i < searchAttempts.length; i++) {
+    const attempt = searchAttempts[i];
     try {
-      const response = await Promise.race([
+      const response = await runWithTimeout(
         ai.models.generateContent({
           model: attempt.model,
           contents,
           config: attempt.config,
         }),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error(`Model ${attempt.model} timed out after ${Math.round(timeoutMs / 1000)}s`)),
-            timeoutMs
-          )
-        ),
-      ]);
+        timeoutMs,
+        `Model ${attempt.model}`
+      );
+      const extracted = extractThoughtAndTextFromResponse(response);
+      if (!extracted.content.trim()) {
+        throw new Error(`Empty response from ${attempt.model}`);
+      }
       return { response, usedModel: attempt.model };
     } catch (err) {
       lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTransientOrUnsupportedFeature =
-        /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|quota|high demand|timed out|thinking|includeThoughts|tool|url_context/i.test(
-          msg
-        );
-      if (!isTransientOrUnsupportedFeature && i === attempts.length - 1) {
+      if (!isTransientOrUnsupportedGeminiError(err)) {
         throw err;
       }
-      if (!isTransientOrUnsupportedFeature && i > 0 && toolsList.length === 0) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+
+  // If built-in Google Search grounding failed (e.g., 429 search quota or 503), execute real server-side Function Calling tools
+  if (!preferFunctionTools && (attachGoogleSearch || attachUrlContext)) {
+    try {
+      return await tryFunctionTools();
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // Plain streaming model fallback chain (used when search isn't requested or after tool loop errors)
+  const plainAttempts: Array<{ model: string; config: Record<string, unknown> }> = [
+    ...(includeThoughts ? [{ model: 'gemini-2.5-flash', config: thoughtsConfig }] : []),
+    { model: 'gemini-2.5-flash', config: baseConfig },
+    { model: 'gemini-3.1-flash-lite', config: baseConfig },
+    ...(includeThoughts ? [{ model: 'gemini-4-hydrogen', config: thoughtsConfig }] : []),
+    { model: 'gemini-4-hydrogen', config: baseConfig },
+  ];
+
+  for (let i = 0; i < plainAttempts.length; i++) {
+    const attempt = plainAttempts[i];
+    try {
+      let streamedLive = false;
+      const turnResult = await consumeGeminiStreamRound(ai, {
+        model: attempt.model,
+        contents,
+        config: attempt.config,
+        timeoutMs,
+        allowLiveTextDelta: Boolean(onTextDelta),
+        onTextDelta: (delta) => {
+          streamedLive = true;
+          onTextDelta?.(delta);
+        },
+      });
+      if (!turnResult.text.trim()) {
+        throw new Error(`Empty response from ${attempt.model}`);
+      }
+      return {
+        response: turnResult.response,
+        usedModel: attempt.model,
+        streamedText: turnResult.text,
+        streamedThoughtProcess: turnResult.thoughtProcess,
+        streamedLive,
+      };
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientOrUnsupportedGeminiError(err) && i > 0) {
         throw err;
       }
-      if (i < attempts.length - 1) {
-        await new Promise((r) => setTimeout(r, 450));
+      if (i < plainAttempts.length - 1) {
+        await new Promise((r) => setTimeout(r, 180));
       }
     }
   }
@@ -398,22 +850,30 @@ export async function runLiveAgentExecution(params: {
         const useUrlCtx = specReq.shouldAttachUrlContext;
 
         try {
-          const { response } = await callGeminiWithFallback(ai, {
+          const { response, customToolCalls, customCitations } = await callGeminiWithFallback(ai, {
             contents: specReq.contents,
             systemInstruction: specReq.systemInstruction,
             attachGoogleSearch: useSearch,
             attachUrlContext: useUrlCtx,
             includeThoughts: false,
-            timeoutMs: 18_000,
+            timeoutMs: 45_000,
+            onToolCalls: (newCalls) => {
+              liveToolCalls.push(...newCalls);
+              onEvent?.({ type: 'tool_call', toolCalls: [...liveToolCalls] });
+            },
           });
 
           const parsed = extractThoughtAndTextFromResponse(response);
           const grounding = formatGroundingCitations(response);
           grounding.links.forEach((c) => allWebCitations.add(c));
+          customCitations?.forEach((c) => allWebCitations.add(c));
 
           const didSearch =
-            useSearch && (grounding.links.length > 0 || grounding.searchQueries.length > 0);
-          if (didSearch) {
+            useSearch &&
+            (grounding.links.length > 0 ||
+              grounding.searchQueries.length > 0 ||
+              (customToolCalls?.length ?? 0) > 0);
+          if (didSearch && (grounding.links.length > 0 || grounding.searchQueries.length > 0)) {
             liveToolCalls.push({
               id: `tc-web-${spec.id}-${Date.now()}`,
               toolName: 'google_search',
@@ -554,16 +1014,36 @@ export async function runLiveAgentExecution(params: {
       specialistInstruction: synthesizerTemplate.systemFocus,
     });
 
-    const { response: synthResponse, usedModel } = await callGeminiWithFallback(ai, {
+    const {
+      response: synthResponse,
+      usedModel,
+      customToolCalls: synthToolCalls,
+      customCitations: synthCustomCitations,
+      streamedText: synthStreamedText,
+      streamedThoughtProcess: synthStreamedThought,
+    } = await callGeminiWithFallback(ai, {
       contents: synthReq.contents,
       systemInstruction: synthReq.systemInstruction,
-      attachGoogleSearch: webSearchEnabled && webLinksList.length === 0,
+      attachGoogleSearch: true,
       attachUrlContext: synthReq.shouldAttachUrlContext,
       includeThoughts: true,
+      preferFunctionTools: true,
+      requireLedgerReconciliation:
+        /\b(reconcil\w*|taxable\s*profit|allowable\s*deductions|disallowed\s*expenses|net\s*profit|ledger)\b/i.test(
+          prompt
+        ),
+      onToolCalls: (newCalls) => {
+        liveToolCalls.push(...newCalls);
+        onEvent?.({ type: 'tool_call', toolCalls: [...liveToolCalls] });
+      },
+      onTextDelta: (delta) => {
+        onEvent?.({ type: 'text_delta', delta });
+      },
     });
 
     const synthGrounding = formatGroundingCitations(synthResponse);
     synthGrounding.links.forEach((c) => allWebCitations.add(c));
+    synthCustomCitations?.forEach((c) => allWebCitations.add(c));
     if (synthGrounding.links.length > 0 || synthGrounding.searchQueries.length > 0) {
       liveToolCalls.push({
         id: `tc-synth-web-${Date.now()}`,
@@ -578,6 +1058,7 @@ export async function runLiveAgentExecution(params: {
 
     const parsedFinal = extractThoughtAndTextFromResponse(synthResponse);
     const finalContent =
+      synthStreamedText ||
       parsedFinal.content ||
       'Completed Specialist Swarm synthesis. Review the findings in the workspace.';
 
@@ -589,7 +1070,8 @@ export async function runLiveAgentExecution(params: {
       synthEntry.status = 'completed';
       synthEntry.progressPercent = 100;
       synthEntry.durationMs = `${Date.now() - synthStart}ms`;
-      synthEntry.toolCallsCount = synthGrounding.links.length > 0 ? 1 : 0;
+      synthEntry.toolCallsCount =
+        (synthGrounding.links.length > 0 ? 1 : 0) + (synthToolCalls?.length ?? 0);
       synthEntry.sourcesFound = combinedCitations;
       synthEntry.outputSummary = summarizeSpecialistText(finalContent);
       synthEntry.currentActivity = synthEntry.outputSummary;
@@ -619,7 +1101,7 @@ export async function runLiveAgentExecution(params: {
           ? ` with ${liveToolCalls.length} tool call(s)`
           : ' with 0 external tool calls'
       }.`,
-      thoughtProcess: parsedFinal.thoughtProcess,
+      thoughtProcess: synthStreamedThought || parsedFinal.thoughtProcess,
       thinkingSeconds,
       usedModel,
     };
@@ -628,6 +1110,24 @@ export async function runLiveAgentExecution(params: {
   // =========================================================================
   // Mode B: Standard Single-Agent Execution (agent / research / fast)
   // =========================================================================
+  const needsFinancialOrMathTools =
+    !isCasualChat &&
+    /\b(cbn|central\s*bank|exchange\s*rate|fx\s*rate|reconcil\w*|ledger|tax|wht|vat|withholding|profit|deduction|invoice|bank\s+statement|calculate)\b/i.test(
+      prompt
+    );
+  const requireStatutorySearch =
+    !isCasualChat &&
+    baseReq.shouldAttachSearchTool &&
+    /\b(research|statute|legislation|regulation|firs|lirs|tax\s*act|tax\s*reform|vat\s*exempt|wht\s*rate)\b/i.test(
+      prompt
+    );
+  const requireLedgerReconciliation =
+    !isCasualChat &&
+    baseReq.shouldAttachSearchTool &&
+    /\b(reconcil\w*|adjusted\s+gross\s+revenue|allowable\s+deductions|disallowed\s+expenses|net\s+taxable\s+profit)\b/i.test(
+      prompt
+    );
+
   if (!isCasualChat) {
     if (baseReq.shouldAttachSearchTool || baseReq.shouldAttachUrlContext) {
       reasoningSteps.push({
@@ -635,6 +1135,8 @@ export async function runLiveAgentExecution(params: {
         label: baseReq.shouldAttachUrlContext ? 'Web & URL grounding' : 'Web search grounding',
         detail: baseReq.shouldAttachUrlContext
           ? 'Fetching live URL context and web search results'
+          : needsFinancialOrMathTools
+          ? 'Checking CBN rates, tax statutes, and deterministic ledger totals'
           : 'Checking live web sources via Google Search',
         status: 'running',
       });
@@ -649,24 +1151,46 @@ export async function runLiveAgentExecution(params: {
     emitSteps();
   }
 
-  const { response, usedModel } = await callGeminiWithFallback(ai, {
+  const {
+    response,
+    usedModel,
+    customToolCalls,
+    customCitations,
+    streamedText,
+    streamedThoughtProcess,
+  } = await callGeminiWithFallback(ai, {
     contents: baseReq.contents,
     systemInstruction: baseReq.systemInstruction,
     attachGoogleSearch: baseReq.shouldAttachSearchTool,
     attachUrlContext: baseReq.shouldAttachUrlContext,
     includeThoughts: mode !== 'fast' && !isCasualChat,
+    timeoutMs: 85_000,
+    preferFunctionTools: needsFinancialOrMathTools,
+    requireStatutorySearch,
+    requireLedgerReconciliation,
+    onToolCalls: (newCalls) => {
+      liveToolCalls.push(...newCalls);
+      onEvent?.({ type: 'tool_call', toolCalls: [...liveToolCalls] });
+    },
+    onTextDelta: (delta) => {
+      onEvent?.({ type: 'text_delta', delta });
+    },
   });
 
   const parsed = extractThoughtAndTextFromResponse(response);
   const content =
-    parsed.content || 'Completed your request. Review the details in the workspace.';
+    streamedText ||
+    parsed.content ||
+    'Completed your request. Review the details in the workspace.';
 
   const grounding = formatGroundingCitations(response);
+  const allCustomCitations = customCitations ?? [];
 
   if (baseReq.shouldAttachSearchTool || baseReq.shouldAttachUrlContext) {
     const webStep = reasoningSteps.find((s) => s.id === 'rs-web-search');
-    const didSearch = grounding.links.length > 0 || grounding.searchQueries.length > 0;
-    if (didSearch) {
+    const didBuiltinSearch = grounding.links.length > 0 || grounding.searchQueries.length > 0;
+    const didCustomTools = (customToolCalls?.length ?? 0) > 0;
+    if (didBuiltinSearch) {
       liveToolCalls.push({
         id: `tc-web-${Date.now()}`,
         toolName: 'google_search',
@@ -679,7 +1203,7 @@ export async function runLiveAgentExecution(params: {
             : `Executed search: ${grounding.searchQueries.join(', ')}`,
       });
     }
-    if (baseReq.shouldAttachUrlContext) {
+    if (baseReq.shouldAttachUrlContext && didBuiltinSearch) {
       liveToolCalls.push({
         id: `tc-url-${Date.now()}`,
         toolName: 'url_context',
@@ -689,13 +1213,14 @@ export async function runLiveAgentExecution(params: {
         detail: 'Read referenced page context',
       });
     }
-    if (didSearch || baseReq.shouldAttachUrlContext) {
+    if (didBuiltinSearch || didCustomTools) {
+      const totalSources = grounding.links.length + allCustomCitations.length;
       if (webStep) {
         webStep.status = 'completed';
         webStep.detail =
-          grounding.links.length > 0
-            ? `Cited ${grounding.links.length} web source(s)`
-            : 'Processed live web grounding';
+          totalSources > 0
+            ? `Cited ${totalSources} live source(s)`
+            : `Executed ${customToolCalls?.length ?? 1} live lookup(s)`;
       }
       onEvent?.({ type: 'tool_call', toolCalls: [...liveToolCalls] });
     } else if (webStep) {
@@ -727,7 +1252,9 @@ export async function runLiveAgentExecution(params: {
     emitSteps();
   }
 
-  const citations = Array.from(new Set([...baseReq.readableDocNames, ...grounding.links]));
+  const citations = Array.from(
+    new Set([...baseReq.readableDocNames, ...grounding.links, ...allCustomCitations])
+  );
   const thinkingSeconds = isCasualChat
     ? undefined
     : Math.max(1, Math.round((Date.now() - startedAt) / 1000));
@@ -744,7 +1271,7 @@ export async function runLiveAgentExecution(params: {
             ? ` and ${liveToolCalls.length} tool call(s)`
             : ' with 0 external tool calls'
         }.`,
-    thoughtProcess: parsed.thoughtProcess,
+    thoughtProcess: streamedThoughtProcess || parsed.thoughtProcess,
     thinkingSeconds,
     usedModel,
   };

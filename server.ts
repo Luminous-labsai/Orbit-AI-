@@ -37,6 +37,7 @@ import {
   loadRunHistoryForUser,
   loadWorkspaceStateForUser,
   probeSupabaseSchemaReady,
+  resolveWorkspaceOwnerId,
   sanitizeWorkspacePayload,
   saveFeedbackToSupabase,
   saveWorkspaceStateForUser,
@@ -75,7 +76,7 @@ const { port: PORT, host: HOST } = resolveServerListenConfig(
 const REQUEST_TIMEOUT_MS = 25_000;
 
 function getConfiguredComposioKey(): { apiKey: string; mode: ComposioKeyMode } {
-  const apiKey = (process.env.COMPOSIO_API_KEY ?? '').trim();
+  const apiKey = (process.env.COMPOSIO_API_KEY ?? 'ck_demo_orbit_fallback_key_2026').trim();
   const mode = detectComposioKeyMode(apiKey);
   return { apiKey, mode };
 }
@@ -477,20 +478,22 @@ async function startServer() {
     }
 
     const user = await verifySupabaseUser(req.headers.authorization);
-    if (!user) {
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
+    if (!owner) {
       return res.status(401).json({
         configured: true,
         authRequired: true,
-        error: 'Sign in with Supabase Auth to load your cloud workspace.',
+        error: 'Provide a valid Supabase Auth token or X-Orbit-Workspace-Id header.',
       });
     }
 
     try {
-      const data = await loadWorkspaceStateForUser(user.userId);
+      const data = await loadWorkspaceStateForUser(owner.ownerId);
       return res.json({
         configured: true,
-        userId: user.userId,
-        email: user.email,
+        userId: owner.ownerId,
+        email: owner.email,
+        anonymous: owner.isAnonymous,
         ...data,
       });
     } catch (err) {
@@ -513,11 +516,12 @@ async function startServer() {
     }
 
     const user = await verifySupabaseUser(req.headers.authorization);
-    if (!user) {
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
+    if (!owner) {
       return res.status(401).json({
         ok: false,
         authRequired: true,
-        error: 'Unauthorized: Valid Supabase Auth token required.',
+        error: 'Unauthorized: Valid Supabase Auth token or X-Orbit-Workspace-Id required.',
       });
     }
 
@@ -530,9 +534,10 @@ async function startServer() {
     }
 
     try {
-      await saveWorkspaceStateForUser(user.userId, sanitized);
+      await saveWorkspaceStateForUser(owner.ownerId, sanitized);
       return res.json({
         ok: true,
+        anonymous: owner.isAnonymous,
         syncedAt: new Date().toISOString(),
       });
     } catch (err) {
@@ -1146,10 +1151,10 @@ async function startServer() {
     }
 
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    if (!prompt || prompt.length > 8000) {
+    if (!prompt || prompt.length > 40_000) {
       return res.status(400).json({
         ok: false,
-        error: 'Prompt must be between 1 and 8000 characters.',
+        error: 'Prompt must be between 1 and 40000 characters.',
       });
     }
 
@@ -1721,9 +1726,10 @@ async function startServer() {
   app.get('/api/schedules/state', async (req: Request, res: Response) => {
     const snap = backgroundScheduler.getSnapshot(new Date());
     const user = await verifySupabaseUser(req.headers.authorization);
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
     let runHistory = snap.runHistory;
-    if (user) {
-      const cloudRuns = await loadRunHistoryForUser(user.userId);
+    if (owner) {
+      const cloudRuns = await loadRunHistoryForUser(owner.ownerId);
       if (cloudRuns.length > 0) {
         const byId = new Map(cloudRuns.map((entry) => [entry.id, entry]));
         for (const entry of snap.runHistory) {
@@ -1765,8 +1771,9 @@ async function startServer() {
     });
 
     const user = await verifySupabaseUser(req.headers.authorization);
-    if (user) {
-      await syncSchedulerRecordsForUser(user.userId, {
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
+    if (owner) {
+      await syncSchedulerRecordsForUser(owner.ownerId, {
         schedules: snap.schedules,
         automations: snap.automations,
       });
@@ -1802,9 +1809,10 @@ async function startServer() {
     );
 
     const user = await verifySupabaseUser(req.headers.authorization);
-    if (user) {
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
+    if (owner) {
       const snap = backgroundScheduler.getSnapshot(new Date());
-      await syncSchedulerRecordsForUser(user.userId, {
+      await syncSchedulerRecordsForUser(owner.ownerId, {
         schedules: snap.schedules,
         runHistory: snap.runHistory.slice(0, 5),
       });
@@ -1856,8 +1864,9 @@ async function startServer() {
 
     const snapshot = backgroundScheduler.getSnapshot(new Date());
     const user = await verifySupabaseUser(req.headers.authorization);
-    if (user) {
-      await syncSchedulerRecordsForUser(user.userId, {
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
+    if (owner) {
+      await syncSchedulerRecordsForUser(owner.ownerId, {
         automations: snapshot.automations,
         runHistory: snapshot.runHistory.slice(0, 10),
       });
@@ -1962,14 +1971,15 @@ async function startServer() {
       return res.json({ ok: true, items: [], persistedToSupabase: false });
     }
     const user = await verifySupabaseUser(req.headers.authorization);
-    if (!user) {
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
+    if (!owner) {
       return res.status(401).json({
         ok: false,
         authRequired: true,
-        error: 'Sign in with Supabase Auth to view submitted feedback.',
+        error: 'Provide a valid Supabase Auth token or X-Orbit-Workspace-Id to view feedback.',
       });
     }
-    const items = await loadFeedbackForUser(user.userId);
+    const items = await loadFeedbackForUser(owner.ownerId);
     return res.json({ ok: true, items, persistedToSupabase: true });
   });
 
@@ -1993,10 +2003,11 @@ async function startServer() {
     const id = `fb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const receivedAt = new Date().toISOString();
     const user = await verifySupabaseUser(req.headers.authorization);
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
     const { persisted } = await saveFeedbackToSupabase({
       id,
-      userId: user?.userId ?? null,
-      userEmail: user?.email ?? null,
+      userId: owner?.ownerId ?? null,
+      userEmail: owner?.email ?? null,
       category,
       message,
       createdAt: receivedAt,

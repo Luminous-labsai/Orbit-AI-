@@ -18,6 +18,7 @@ export interface MarkdownBlock {
   type: 'heading' | 'paragraph' | 'list' | 'ordered-list' | 'blockquote' | 'hr' | 'code' | 'table';
   text?: string;
   level?: 2 | 3;
+  start?: number;
   items?: string[];
   language?: string;
   headers?: string[];
@@ -117,27 +118,31 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     }
 
     // Bullet list
-    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('• ')) {
       const items: string[] = [];
-      while (
-        i < lines.length &&
-        (lines[i].trim().startsWith('- ') || lines[i].trim().startsWith('* '))
-      ) {
-        items.push(lines[i].trim().slice(2).trim());
-        i++;
+      while (i < lines.length) {
+        const curTrim = lines[i].trim();
+        if (curTrim.startsWith('- ') || curTrim.startsWith('* ') || curTrim.startsWith('• ')) {
+          items.push(curTrim.slice(2).trim());
+          i++;
+        } else {
+          break;
+        }
       }
       blocks.push({ type: 'list', items });
       continue;
     }
 
-    // Ordered list (1. item)
+    // Ordered list (1. item, preserving start number when split by sub-bullets)
     if (/^\d+[.)]\s+/.test(trimmed)) {
+      const firstMatch = trimmed.match(/^(\d+)[.)]\s+/);
+      const start = firstMatch ? Number(firstMatch[1]) : 1;
       const items: string[] = [];
       while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
         items.push(lines[i].trim().replace(/^\d+[.)]\s+/, '').trim());
         i++;
       }
-      blocks.push({ type: 'ordered-list', items });
+      blocks.push({ type: 'ordered-list', start, items });
       continue;
     }
 
@@ -153,6 +158,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
           cur.startsWith('>') ||
           cur.startsWith('- ') ||
           cur.startsWith('* ') ||
+          cur.startsWith('• ') ||
           /^\d+[.)]\s+/.test(cur) ||
           (cur.startsWith('|') &&
             i + 1 < lines.length &&
@@ -168,6 +174,55 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
   }
 
   return blocks;
+}
+
+function sanitizeCsvCell(raw: string): string {
+  const cleaned = raw
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/__(.*?)__/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Guard against spreadsheet formula injection without corrupting signed numeric values like -450,000.00
+  const safe = /^[=@\t\r]/.test(cleaned) ? `'${cleaned}` : cleaned;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+export function extractMarkdownTablesToCsv(markdown: string): {
+  csv: string;
+  tableCount: number;
+} {
+  const blocks = parseMarkdownBlocks(markdown);
+  const tableBlocks = blocks.filter(
+    (b): b is MarkdownBlock & { headers: string[]; rows: string[][] } =>
+      b.type === 'table' && Array.isArray(b.headers) && Array.isArray(b.rows)
+  );
+  if (tableBlocks.length === 0) {
+    return { csv: '', tableCount: 0 };
+  }
+
+  const sections = tableBlocks.map((table, index) => {
+    const colCount = Math.max(
+      table.headers.length,
+      ...table.rows.map((r) => r.length)
+    );
+    const padRow = (cells: string[]) =>
+      Array.from({ length: colCount }, (_, colIdx) => sanitizeCsvCell(cells[colIdx] ?? '')).join(',');
+
+    const lines = [padRow(table.headers), ...table.rows.map((row) => padRow(row))];
+    if (tableBlocks.length > 1) {
+      return [`"Table ${index + 1}"`, ...lines].join('\n');
+    }
+    return lines.join('\n');
+  });
+
+  return {
+    csv: sections.join('\n\n'),
+    tableCount: tableBlocks.length,
+  };
 }
 
 export function buildContextMentions(
@@ -306,7 +361,12 @@ export function planAgentTurn(params: {
     /\b(slide|slides|deck|presentation)\b/.test(lower);
   const wantsTable =
     /\b(compar\w*|pricing|matrix|table|benchmark)\b/.test(lower);
+  const prohibitsCode =
+    /\b(?:without|no|don't|do\s+not|never|avoid)\s+(?:writing\s+|generating\s+|creating\s+|any\s+|custom\s+)*code\b/i.test(
+      lower
+    );
   const wantsCode =
+    !prohibitsCode &&
     /\b(typescript|javascript|python|sql|bash|script|function|snippet|refactor|component|algorithm)\b|write\s+(a\s+|the\s+)?code\b|source\s+code/.test(
       lower
     );

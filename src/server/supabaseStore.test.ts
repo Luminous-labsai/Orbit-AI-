@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   getSupabaseConfigStatus,
   getSupabasePublicConfig,
+  resolveWorkspaceOwnerId,
   sanitizeWorkspacePayload,
   saveFeedbackToSupabase,
 } from './supabaseStore.ts';
@@ -142,4 +143,28 @@ test('saveFeedbackToSupabase returns persisted:false gracefully when Supabase is
     if (prevSecret !== undefined) process.env.SUPABASE_SECRET_KEY = prevSecret;
     else delete process.env.SUPABASE_SECRET_KEY;
   }
+});
+
+test('resolveWorkspaceOwnerId prioritizes authenticated users and isolates validated anonymous workspace IDs', () => {
+  const authed = resolveWorkspaceOwnerId(
+    { userId: 'user-uuid-1234', email: 'user@example.com' },
+    'anon_valid_workspace_id_12345'
+  );
+  assert.deepEqual(authed, {
+    ownerId: 'user-uuid-1234',
+    email: 'user@example.com',
+    isAnonymous: false,
+  });
+
+  const anon = resolveWorkspaceOwnerId(null, 'ws_1234567890abcdef_99');
+  assert.deepEqual(anon, {
+    ownerId: 'anon:ws_1234567890abcdef_99',
+    email: null,
+    isAnonymous: true,
+  });
+
+  assert.equal(resolveWorkspaceOwnerId(null, undefined), null);
+  assert.equal(resolveWorkspaceOwnerId(null, 'too-short'), null);
+  assert.equal(resolveWorkspaceOwnerId(null, 'invalid chars !@#$% 1234567890'), null);
+  assert.equal(resolveWorkspaceOwnerId(null, '../etc/passwd-1234567890'), null);
 });

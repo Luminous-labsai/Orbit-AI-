@@ -8,6 +8,7 @@ import {
 } from '../data/orbitSeed';
 import {
   buildContextMentions,
+  extractMarkdownTablesToCsv,
   isCasualConversationPrompt,
   parseMarkdownBlocks,
   planAgentTurn,
@@ -262,3 +263,58 @@ test('isCasualConversationPrompt distinguishes casual banter from workspace task
   assert.equal(isCasualConversationPrompt('Check https://example.com'), false);
 });
 
+test('parseMarkdownBlocks parses unicode bullet lines and planAgentTurn respects without-writing-custom-code', () => {
+  const blocks = parseMarkdownBlocks('• Extract transactions\n• Reconcile variances');
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, 'list');
+  assert.deepEqual(blocks[0].items, ['Extract transactions', 'Reconcile variances']);
+
+  const turn = planAgentTurn({
+    prompt: 'Execute 6 forensic tax audit steps in strict sequence without writing custom code',
+    mode: 'agent',
+    attachedSources: [],
+    privacy: INITIAL_PRIVACY_SETTINGS,
+    canvasMode: true,
+  });
+  assert.notEqual(turn.artifact?.kind, 'code');
+
+  const splitOrdered = parseMarkdownBlocks(
+    '1. First item\n• Sub-detail A\n2. Second item\n• Sub-detail B\n3. Third item'
+  );
+  const orderedBlocks = splitOrdered.filter((b) => b.type === 'ordered-list');
+  assert.equal(orderedBlocks.length, 3);
+  assert.equal(orderedBlocks[0].start, 1);
+  assert.equal(orderedBlocks[1].start, 2);
+  assert.equal(orderedBlocks[2].start, 3);
+});
+
+test('extractMarkdownTablesToCsv exports parsed markdown tables cleanly as RFC-4180 CSV', () => {
+  assert.deepEqual(extractMarkdownTablesToCsv('No tables here.'), {
+    csv: '',
+    tableCount: 0,
+  });
+
+  const md = [
+    '## Summary',
+    '',
+    '| Metric | **Amount (NGN)** |',
+    '| --- | --- |',
+    '| Adjusted Gross Revenue | 7,930,000.00 |',
+    '| Eliminated Transfer | -1,200,000.00 |',
+    '',
+    '| Item | Note |',
+    '| --- | --- |',
+    '| `INV-001` | Partial, "WHT" withheld |',
+    '| Check | =SUM(A1:A2) |',
+  ].join('\n');
+
+  const exported = extractMarkdownTablesToCsv(md);
+  assert.equal(exported.tableCount, 2);
+  assert.ok(exported.csv.includes('"Table 1"'));
+  assert.ok(exported.csv.includes('Metric,Amount (NGN)'));
+  assert.ok(exported.csv.includes('Adjusted Gross Revenue,"7,930,000.00"'));
+  assert.ok(exported.csv.includes('Eliminated Transfer,"-1,200,000.00"'));
+  assert.ok(exported.csv.includes('"Table 2"'));
+  assert.ok(exported.csv.includes('INV-001,"Partial, ""WHT"" withheld"'));
+  assert.ok(exported.csv.includes("Check,'=SUM(A1:A2)"));
+});
