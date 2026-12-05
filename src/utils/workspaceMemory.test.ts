@@ -10,13 +10,16 @@ import {
   buildActiveArtifactContext,
   buildConversationHistoryPayload,
   buildRecentTaskHistoryContext,
+  buildUniqueUploadedFilename,
   buildUpdatedLiveArtifact,
   extractPreviewableMarkup,
   extractPrimaryCodeBlock,
+  formatFileSizeLabel,
   parseSlidesFromMarkdown,
   parseTableFromMarkdown,
   resolveAttachedDocuments,
   restoreSessionFromRecentTask,
+  serializeSlidesToMarkdown,
   upsertRecentTaskFromSession,
 } from './workspaceMemory';
 import {
@@ -677,3 +680,42 @@ test('buildUniqueCanvasLibraryFilename appends (Canvas).md and deduplicates coll
     'Q3 Strategy Deck (Canvas).md'
   );
 });
+
+test('parseSlidesFromMarkdown preserves ### subsections inside slides and serializeSlidesToMarkdown round-trips cleanly', () => {
+  const deckMd = [
+    '# Launch Deck',
+    '### Slide 1: Overview',
+    '### Core Pillars',
+    '- Automated workflows',
+    '### Slide 2: Execution',
+    '- Launch in 14 days',
+  ].join('\n');
+
+  const slides = parseSlidesFromMarkdown(deckMd);
+  assert.ok(slides);
+  assert.equal(slides.length, 2);
+  assert.ok(slides[0].bullets.some((b) => b.includes('Core Pillars')));
+  assert.ok(slides[0].bullets.some((b) => b.includes('Automated workflows')));
+
+  const serialized = serializeSlidesToMarkdown('Launch Deck', slides);
+  const reparsed = parseSlidesFromMarkdown(serialized);
+  assert.equal(reparsed?.length, 2);
+  assert.equal(reparsed?.[1].title, 'Execution');
+});
+
+test('extractPrimaryCodeBlock does not mark unlabeled fences as runnable JavaScript', () => {
+  const block = extractPrimaryCodeBlock('```\nJust a plain text callout\n```');
+  assert.ok(block);
+  assert.equal(block.language, 'text');
+  assert.equal(block.runnableLanguage, undefined);
+});
+
+test('formatFileSizeLabel reports 0 KB for empty files and buildUniqueUploadedFilename deduplicates collisions', () => {
+  assert.equal(formatFileSizeLabel(0), '0 KB');
+  assert.equal(formatFileSizeLabel(1500), '1 KB');
+  assert.equal(
+    buildUniqueUploadedFilename('report.pdf', ['Report.pdf', 'report (2).pdf']),
+    'report (3).pdf'
+  );
+});
+

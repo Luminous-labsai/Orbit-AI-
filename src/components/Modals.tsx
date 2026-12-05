@@ -3,19 +3,26 @@ import {
   AlertCircle,
   CalendarClock,
   Check,
+  Download,
   ExternalLink,
   FileText,
   Folder,
   Loader2,
   Mail,
   MessageSquare,
+  Moon,
+  Pencil,
   Play,
+  Plug,
+  Plus,
   Puzzle,
   RefreshCw,
   Search,
   Send,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,12 +30,15 @@ import { extractEmailsFromResult, ParsedReadTestOutcome } from '../utils/emailFo
 import { MarkdownRenderer } from './MarkdownRenderer';
 import {
   ActiveWorkspaceTask,
+  AutomationRule,
   InlineApprovalRequest,
   IntegrationItem,
   LibraryFile,
   OrbitView,
   RecentTask,
   ScheduleItem,
+  SettingsTab,
+  ThemeMode,
   ToastVariant,
 } from '../types/orbit';
 import {
@@ -44,6 +54,10 @@ import {
   formatNextRunLabel,
   validateScheduleCadence,
 } from '../utils/schedulerEngine';
+import {
+  isDuplicateAutomationPair,
+  isDuplicateScheduleTitle,
+} from '../utils/orbitState';
 
 export interface IntegrationsBackendStatus {
   composioConfigured: boolean;
@@ -238,13 +252,42 @@ export function FilePreviewModal({
   onClose,
   onUseInTask,
   onRemove,
+  onRenameFile,
+  onDownloadFile,
 }: {
   file: LibraryFile;
   onClose: () => void;
   onUseInTask: (file: LibraryFile) => void;
   onRemove: (id: string) => void;
+  onRenameFile?: (id: string, newName: string) => { ok: boolean; error?: string } | void;
+  onDownloadFile?: (file: LibraryFile) => void;
 }) {
   const [showRaw, setShowRaw] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState(file.name);
+  const [renameError, setRenameError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftName(file.name);
+    setEditingName(false);
+    setRenameError(null);
+  }, [file.id, file.name]);
+
+  const handleRenameSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = draftName.trim();
+    if (!trimmed) {
+      setRenameError('File name cannot be empty.');
+      return;
+    }
+    const res = onRenameFile?.(file.id, trimmed);
+    if (res && !res.ok) {
+      setRenameError(res.error || 'Could not rename file.');
+      return;
+    }
+    setEditingName(false);
+    setRenameError(null);
+  };
 
   return (
     <ModalShell
@@ -252,17 +295,78 @@ export function FilePreviewModal({
       subtitle={`${file.typeLabel} • ${file.sizeLabel} • Added ${file.addedDate}`}
       onClose={onClose}
     >
-      <div className="flex items-center gap-3 rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5">
-        <LibraryFileBadge extension={file.extension} />
-        <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-orbit-ink">
-            Indexed in Orbit Library
-          </div>
-          <div className="text-[12px] text-orbit-muted">
-            {file.location} • Available as context for tasks & schedules
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <LibraryFileBadge extension={file.extension} />
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-orbit-ink">
+              Indexed in Orbit Library
+            </div>
+            <div className="text-[12px] text-orbit-muted">
+              {file.location} • Available as context for tasks & schedules
+            </div>
           </div>
         </div>
+        {onRenameFile && !editingName && (
+          <button
+            type="button"
+            onClick={() => {
+              setDraftName(file.name);
+              setRenameError(null);
+              setEditingName(true);
+            }}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1.5 text-[12px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+          >
+            <Pencil className="h-3 w-3" />
+            <span>Rename</span>
+          </button>
+        )}
       </div>
+
+      {editingName && (
+        <form onSubmit={handleRenameSubmit} className="mt-3 space-y-2 rounded-xl border border-orbit-border bg-orbit-surface-soft p-3">
+          <label
+            htmlFor="file-preview-rename-input"
+            className="block text-[12px] font-medium text-orbit-ink-secondary"
+          >
+            File name
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="file-preview-rename-input"
+              autoFocus
+              type="text"
+              value={draftName}
+              onChange={(e) => {
+                setDraftName(e.target.value);
+                if (renameError) setRenameError(null);
+              }}
+              className="min-w-0 flex-1 rounded-lg border border-orbit-teal bg-orbit-surface px-3 py-1.5 text-[13px] text-orbit-ink focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="cursor-pointer rounded-lg bg-orbit-cta px-3 py-1.5 text-[12.5px] font-medium text-orbit-cta-text"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingName(false);
+                setRenameError(null);
+              }}
+              className="cursor-pointer rounded-lg border border-orbit-border px-2.5 py-1.5 text-[12.5px] text-orbit-muted hover:text-orbit-ink"
+            >
+              Cancel
+            </button>
+          </div>
+          {renameError && (
+            <p role="alert" className="text-[11.5px] font-medium text-orbit-danger">
+              {renameError}
+            </p>
+          )}
+        </form>
+      )}
 
       <div className="mt-4">
         <div className="text-[12.5px] font-semibold text-orbit-ink-secondary">
@@ -302,17 +406,29 @@ export function FilePreviewModal({
       )}
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-orbit-border-subtle pt-4">
-        <button
-          type="button"
-          onClick={() => {
-            onRemove(file.id);
-            onClose();
-          }}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-medium text-orbit-danger hover:bg-orbit-danger-soft"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          <span>Remove</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onRemove(file.id);
+              onClose();
+            }}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-medium text-orbit-danger hover:bg-orbit-danger-soft"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Remove</span>
+          </button>
+          {onDownloadFile && (
+            <button
+              type="button"
+              onClick={() => onDownloadFile(file)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-orbit-border px-3 py-2 text-[13px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Download</span>
+            </button>
+          )}
+        </div>
 
         <div className="flex items-center gap-2">
           <button
@@ -1088,11 +1204,16 @@ export function IntegrationManageModal({
 export function CreateScheduleModal({
   initialTitle = '',
   initialPrompt = '',
+  editingSchedule = null,
+  existingSchedules = [],
   onClose,
   onCreate,
+  onSave,
 }: {
   initialTitle?: string;
   initialPrompt?: string;
+  editingSchedule?: ScheduleItem | null;
+  existingSchedules?: ScheduleItem[];
   onClose: () => void;
   onCreate: (
     title: string,
@@ -1100,11 +1221,25 @@ export function CreateScheduleModal({
     iconType: ScheduleItem['iconType'],
     prompt?: string
   ) => void;
+  onSave?: (
+    id: string,
+    updates: {
+      title: string;
+      cadence: string;
+      iconType: ScheduleItem['iconType'];
+      prompt?: string;
+    }
+  ) => void;
 }) {
-  const [title, setTitle] = useState(initialTitle);
-  const [cadence, setCadence] = useState('Every Monday, 9:00 AM');
-  const [iconType, setIconType] = useState<ScheduleItem['iconType']>('doc');
-  const [prompt, setPrompt] = useState(initialPrompt);
+  const isEditing = Boolean(editingSchedule);
+  const [title, setTitle] = useState(editingSchedule?.title ?? initialTitle);
+  const [cadence, setCadence] = useState(
+    editingSchedule?.cadence ?? 'Every Monday, 9:00 AM'
+  );
+  const [iconType, setIconType] = useState<ScheduleItem['iconType']>(
+    editingSchedule?.iconType ?? 'doc'
+  );
+  const [prompt, setPrompt] = useState(editingSchedule?.prompt ?? initialPrompt);
   const [error, setError] = useState<string | null>(null);
 
   const cadenceCheck = validateScheduleCadence(cadence);
@@ -1127,19 +1262,39 @@ export function CreateScheduleModal({
       setError('Please enter both a schedule name and cadence.');
       return;
     }
+    if (
+      existingSchedules.length > 0 &&
+      isDuplicateScheduleTitle(existingSchedules, title, editingSchedule?.id)
+    ) {
+      setError(`A schedule named "${title.trim()}" already exists.`);
+      return;
+    }
     const validation = validateScheduleCadence(cadence);
     if (!validation.valid) {
       setError(validation.reason || 'Please enter a valid schedule cadence.');
       return;
     }
-    onCreate(title, cadence, iconType, prompt);
+    if (isEditing && editingSchedule && onSave) {
+      onSave(editingSchedule.id, {
+        title: title.trim(),
+        cadence: cadence.trim(),
+        iconType,
+        prompt: prompt.trim() || undefined,
+      });
+    } else {
+      onCreate(title, cadence, iconType, prompt);
+    }
     onClose();
   };
 
   return (
     <ModalShell
-      title="Create schedule"
-      subtitle="Set up a recurring task Orbit runs automatically in the background."
+      title={isEditing ? 'Edit schedule' : 'Create schedule'}
+      subtitle={
+        isEditing
+          ? 'Update this recurring task, cadence, or prompt instructions.'
+          : 'Set up a recurring task Orbit runs automatically in the background.'
+      }
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -1237,7 +1392,11 @@ export function CreateScheduleModal({
           />
         </div>
 
-        {error && <p className="text-xs font-medium text-orbit-danger">{error}</p>}
+        {error && (
+          <p role="alert" className="text-xs font-medium text-orbit-danger">
+            {error}
+          </p>
+        )}
 
         <div className="flex justify-end gap-2.5 pt-2">
           <button
@@ -1251,7 +1410,7 @@ export function CreateScheduleModal({
             type="submit"
             className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
           >
-            Create schedule
+            {isEditing ? 'Save changes' : 'Create schedule'}
           </button>
         </div>
       </form>
@@ -1260,14 +1419,21 @@ export function CreateScheduleModal({
 }
 
 export function AddAutomationModal({
+  editingRule = null,
+  existingRules = [],
   onClose,
   onCreate,
+  onSave,
 }: {
+  editingRule?: AutomationRule | null;
+  existingRules?: AutomationRule[];
   onClose: () => void;
   onCreate: (trigger: string, action: string) => void;
+  onSave?: (id: string, trigger: string, action: string) => void;
 }) {
-  const [trigger, setTrigger] = useState('When a file is added');
-  const [action, setAction] = useState('');
+  const isEditing = Boolean(editingRule);
+  const [trigger, setTrigger] = useState(editingRule?.trigger ?? 'When a file is added');
+  const [action, setAction] = useState(editingRule?.action ?? '');
   const [error, setError] = useState<string | null>(null);
 
   const triggerPresets = [
@@ -1283,14 +1449,29 @@ export function AddAutomationModal({
       setError('Please enter both a trigger and an action.');
       return;
     }
-    onCreate(trigger, action);
+    if (
+      existingRules.length > 0 &&
+      isDuplicateAutomationPair(existingRules, trigger, action, editingRule?.id)
+    ) {
+      setError('An automation rule with this trigger and action already exists.');
+      return;
+    }
+    if (isEditing && editingRule && onSave) {
+      onSave(editingRule.id, trigger.trim(), action.trim());
+    } else {
+      onCreate(trigger, action);
+    }
     onClose();
   };
 
   return (
     <ModalShell
-      title="Add automation"
-      subtitle="Define an event trigger and the action Orbit runs automatically."
+      title={isEditing ? 'Edit automation' : 'Add automation'}
+      subtitle={
+        isEditing
+          ? 'Update the trigger or automated action for this rule.'
+          : 'Define an event trigger and the action Orbit runs automatically.'
+      }
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -1301,7 +1482,10 @@ export function AddAutomationModal({
           <input
             type="text"
             value={trigger}
-            onChange={(e) => setTrigger(e.target.value)}
+            onChange={(e) => {
+              setTrigger(e.target.value);
+              if (error) setError(null);
+            }}
             className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1309,7 +1493,10 @@ export function AddAutomationModal({
               <button
                 key={preset}
                 type="button"
-                onClick={() => setTrigger(preset)}
+                onClick={() => {
+                  setTrigger(preset);
+                  if (error) setError(null);
+                }}
                 className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
                   trigger.trim().toLowerCase() === preset.toLowerCase()
                     ? 'border-orbit-teal-border bg-orbit-teal-soft text-orbit-teal'
@@ -1338,7 +1525,11 @@ export function AddAutomationModal({
           />
         </div>
 
-        {error && <p className="text-xs font-medium text-orbit-danger">{error}</p>}
+        {error && (
+          <p role="alert" className="text-xs font-medium text-orbit-danger">
+            {error}
+          </p>
+        )}
 
         <div className="flex justify-end gap-2.5 pt-2">
           <button
@@ -1352,7 +1543,7 @@ export function AddAutomationModal({
             type="submit"
             className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
           >
-            Add automation
+            {isEditing ? 'Save changes' : 'Add automation'}
           </button>
         </div>
       </form>
@@ -1362,20 +1553,24 @@ export function AddAutomationModal({
 
 export function RequestIntegrationModal({
   onClose,
+  onSubmitRequest,
 }: {
   onClose: () => void;
+  onSubmitRequest?: (toolName: string) => Promise<void> | void;
 }) {
   const [toolName, setToolName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!toolName.trim()) {
+    const trimmed = toolName.trim();
+    if (!trimmed) {
       setError('Enter a tool or service name before submitting.');
       return;
     }
     setError(null);
+    await onSubmitRequest?.(trimmed);
     setSubmitted(true);
   };
 
@@ -1666,19 +1861,31 @@ export function AllTasksModal({
 export function CommandPaletteModal({
   recentTasks,
   libraryFiles,
+  theme = 'light',
   onClose,
   onNavigate,
   onSelectRecentTask,
   onPreviewFile,
   onOpenCreateSchedule,
+  onToggleTheme,
+  onStartNewTask,
+  onOpenAddAutomation,
+  onOpenSettingsTab,
+  onOpenRequestIntegration,
 }: {
   recentTasks: RecentTask[];
   libraryFiles: LibraryFile[];
+  theme?: ThemeMode;
   onClose: () => void;
   onNavigate: (view: OrbitView) => void;
   onSelectRecentTask: (task: RecentTask) => void;
   onPreviewFile: (file: LibraryFile) => void;
   onOpenCreateSchedule: () => void;
+  onToggleTheme?: () => void;
+  onStartNewTask?: () => void;
+  onOpenAddAutomation?: () => void;
+  onOpenSettingsTab?: (tab: SettingsTab) => void;
+  onOpenRequestIntegration?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -1707,6 +1914,75 @@ export function CommandPaletteModal({
     icon: React.ComponentType<{ className?: string }>;
     action: () => void;
   }> = [
+    ...(onStartNewTask
+      ? [
+          {
+            id: 'action-new-task',
+            label: 'Start new task',
+            hint: 'Quick action',
+            icon: Plus,
+            action: onStartNewTask,
+          },
+        ]
+      : []),
+    ...(onToggleTheme
+      ? [
+          {
+            id: 'action-toggle-theme',
+            label: theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode',
+            hint: 'Appearance',
+            icon: theme === 'dark' ? Sun : Moon,
+            action: onToggleTheme,
+          },
+        ]
+      : []),
+    {
+      id: 'action-schedule',
+      label: 'Create new schedule',
+      hint: 'Automations',
+      icon: CalendarClock,
+      action: onOpenCreateSchedule,
+    },
+    ...(onOpenAddAutomation
+      ? [
+          {
+            id: 'action-automation',
+            label: 'Add automation rule',
+            hint: 'Automations',
+            icon: Play,
+            action: onOpenAddAutomation,
+          },
+        ]
+      : []),
+    ...(onOpenRequestIntegration
+      ? [
+          {
+            id: 'action-request-integration',
+            label: 'Request new integration',
+            hint: 'Integrations',
+            icon: Plug,
+            action: onOpenRequestIntegration,
+          },
+        ]
+      : []),
+    ...(onOpenSettingsTab
+      ? [
+          {
+            id: 'action-settings-profile',
+            label: 'Open Profile & Cloud Settings',
+            hint: 'Settings',
+            icon: Settings,
+            action: () => onOpenSettingsTab('profile'),
+          },
+          {
+            id: 'action-settings-preferences',
+            label: 'Open Workspace Preferences',
+            hint: 'Settings',
+            icon: SlidersHorizontal,
+            action: () => onOpenSettingsTab('preferences'),
+          },
+        ]
+      : []),
     {
       id: 'nav-tasks',
       label: 'Go to Tasks',
@@ -1741,13 +2017,6 @@ export function CommandPaletteModal({
       hint: 'Privacy & safety preferences',
       icon: Settings,
       action: () => onNavigate('settings'),
-    },
-    {
-      id: 'action-schedule',
-      label: 'Create new schedule',
-      hint: 'Automations',
-      icon: CalendarClock,
-      action: onOpenCreateSchedule,
     },
     ...recentTasks.slice(0, 3).map((t) => ({
       id: `cmd-task-${t.id}`,

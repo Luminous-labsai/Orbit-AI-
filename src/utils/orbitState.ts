@@ -11,6 +11,7 @@ import {
   LibrarySortOption,
   OrbitView,
   PrivacySettings,
+  ProfileSettings,
   RecentTask,
   ScheduleItem,
   TabSessionState,
@@ -121,6 +122,18 @@ export function toggleScheduleInList(
   );
 }
 
+export function isDuplicateScheduleTitle(
+  schedules: ScheduleItem[],
+  title: string,
+  excludeId?: string
+): boolean {
+  const normalized = title.trim().toLowerCase();
+  if (!normalized) return false;
+  return schedules.some(
+    (item) => item.id !== excludeId && item.title.trim().toLowerCase() === normalized
+  );
+}
+
 export function createScheduleItem(
   title: string,
   cadence: string,
@@ -147,12 +160,62 @@ export function createScheduleItem(
   };
 }
 
+export function updateScheduleItem(
+  schedules: ScheduleItem[],
+  id: string,
+  updates: {
+    title: string;
+    cadence: string;
+    iconType: ScheduleItem['iconType'];
+    prompt?: string;
+  },
+  now: Date = new Date()
+): ScheduleItem[] {
+  const trimmedTitle = updates.title.trim();
+  const trimmedCadence = updates.cadence.trim();
+  if (!trimmedTitle || !trimmedCadence) {
+    throw new Error('Schedule title and cadence are required.');
+  }
+  const nextDate = computeNextRunAt(trimmedCadence, now);
+  const nextRunAt = nextDate ? nextDate.toISOString() : undefined;
+  return schedules.map((item) =>
+    item.id === id
+      ? {
+          ...item,
+          title: trimmedTitle,
+          cadence: trimmedCadence,
+          iconType: updates.iconType,
+          prompt: updates.prompt?.trim() || undefined,
+          nextRunAt,
+          nextRun: formatNextRunLabel(nextRunAt, trimmedCadence, now),
+        }
+      : item
+  );
+}
+
 export function toggleAutomationInList(
   automations: AutomationRule[],
   id: string
 ): AutomationRule[] {
   return automations.map((rule) =>
     rule.id === id ? { ...rule, enabled: !rule.enabled } : rule
+  );
+}
+
+export function isDuplicateAutomationPair(
+  automations: AutomationRule[],
+  trigger: string,
+  action: string,
+  excludeId?: string
+): boolean {
+  const t = trigger.trim().toLowerCase();
+  const a = action.trim().toLowerCase();
+  if (!t || !a) return false;
+  return automations.some(
+    (rule) =>
+      rule.id !== excludeId &&
+      rule.trigger.trim().toLowerCase() === t &&
+      rule.action.trim().toLowerCase() === a
   );
 }
 
@@ -172,6 +235,23 @@ export function createAutomationRule(
     enabled: true,
     runCount: 0,
   };
+}
+
+export function updateAutomationRule(
+  automations: AutomationRule[],
+  id: string,
+  updates: { trigger: string; action: string }
+): AutomationRule[] {
+  const trimmedTrigger = updates.trigger.trim();
+  const trimmedAction = updates.action.trim();
+  if (!trimmedTrigger || !trimmedAction) {
+    throw new Error('Trigger and action are required.');
+  }
+  return automations.map((rule) =>
+    rule.id === id
+      ? { ...rule, trigger: trimmedTrigger, action: trimmedAction }
+      : rule
+  );
 }
 
 export function toggleIntegrationInList(
@@ -357,6 +437,9 @@ export function openOrAddWorkspaceTab(
 ): { tabs: WorkspaceTab[]; activeTabId: string } {
   const updated = tabs.map((tab) => {
     if (tab.id !== activeTabId) return tab;
+    if (tab.customTitle) {
+      return { ...tab, view, title: tab.customTitle };
+    }
     let nextTitle = tabs.length > 1 ? getViewLabel(view) : 'Orbit';
     if (
       view === 'tasks' &&
@@ -371,6 +454,78 @@ export function openOrAddWorkspaceTab(
     return { ...tab, view, title: nextTitle };
   });
   return { tabs: updated, activeTabId };
+}
+
+export function renameWorkspaceTab(
+  tabs: WorkspaceTab[],
+  tabId: string,
+  nextTitle: string
+): WorkspaceTab[] {
+  const clean = nextTitle.trim().slice(0, 40);
+  if (!clean) return tabs;
+  return tabs.map((tab) =>
+    tab.id === tabId ? { ...tab, title: clean, customTitle: clean } : tab
+  );
+}
+
+export function resolveInitialLaunchTabs(
+  tabs: WorkspaceTab[],
+  sessionsByTabId: Record<string, TabSessionState>,
+  defaultView: OrbitView
+): WorkspaceTab[] {
+  if (tabs.length !== 1) return tabs;
+  const onlyTab = tabs[0];
+  const session = sessionsByTabId[onlyTab.id];
+  const isUntouchedIdleSession =
+    !session ||
+    (session.messages.length === 0 &&
+      !session.promptValue.trim() &&
+      session.attachedFiles.length === 0 &&
+      !session.sessionDirty &&
+      !session.activeRecentTaskId);
+
+  if (!isUntouchedIdleSession) return tabs;
+  return [
+    {
+      ...onlyTab,
+      view: defaultView,
+      title: onlyTab.customTitle || 'Orbit',
+    },
+  ];
+}
+
+export function resolveTabForRecentTask(params: {
+  tabs: WorkspaceTab[];
+  activeTabId: string;
+  sessionsByTabId: Record<string, TabSessionState>;
+  taskId: string;
+}):
+  | { action: 'focus'; tabId: string }
+  | { action: 'reuse-active'; tabId: string }
+  | { action: 'open-new' } {
+  const { tabs, activeTabId, sessionsByTabId, taskId } = params;
+  const existingTab = tabs.find(
+    (tab) => sessionsByTabId[tab.id]?.activeRecentTaskId === taskId
+  );
+  if (existingTab) {
+    return { action: 'focus', tabId: existingTab.id };
+  }
+
+  const activeTab = tabs.find((tab) => tab.id === activeTabId);
+  const activeSession = sessionsByTabId[activeTabId];
+  const canReuseActive =
+    activeTab?.view === 'tasks' &&
+    (!activeSession ||
+      (activeSession.messages.length === 0 &&
+        !activeSession.promptValue.trim() &&
+        activeSession.attachedFiles.length === 0 &&
+        !activeSession.sessionDirty &&
+        !activeSession.activeRecentTaskId));
+
+  if (canReuseActive && activeTab) {
+    return { action: 'reuse-active', tabId: activeTab.id };
+  }
+  return { action: 'open-new' };
 }
 
 export function getProfileInitials(fullName: string): string {
@@ -620,6 +775,9 @@ export function getBlockedFileReason(file: {
   if (lowerMime && BLOCKED_UPLOAD_MIME_TYPES.has(lowerMime)) {
     return `Unsupported executable format (${lowerMime})`;
   }
+  if (typeof file.size === 'number' && file.size <= 0) {
+    return 'Empty (0-byte) files cannot be uploaded to workspace Library';
+  }
   if (typeof file.size === 'number' && file.size > MAX_UPLOAD_FILE_BYTES) {
     return 'File exceeds the 25 MB workspace upload limit';
   }
@@ -716,4 +874,104 @@ export function findTabIdsWithActiveTask(
     .filter(([, sess]) => sess?.activeRecentTaskId === taskId)
     .map(([tabId]) => tabId);
 }
+
+export function renameLibraryFile(
+  files: LibraryFile[],
+  fileId: string,
+  newName: string
+):
+  | { ok: true; files: LibraryFile[]; renamedFile: LibraryFile }
+  | { ok: false; error: string } {
+  const cleanName = newName.replace(/[\\/:*?"<>|]/g, '-').trim();
+  if (!cleanName) {
+    return { ok: false, error: 'File name cannot be empty.' };
+  }
+  const target = files.find((f) => f.id === fileId);
+  if (!target) {
+    return { ok: false, error: 'File not found.' };
+  }
+  const duplicate = files.some(
+    (f) => f.id !== fileId && f.name.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    return { ok: false, error: `A file named "${cleanName}" already exists in Library.` };
+  }
+  const extension = inferLibraryFileExtension(cleanName);
+  const typeLabel = formatFileTypeLabel(extension);
+  const renamedFile: LibraryFile = {
+    ...target,
+    name: cleanName,
+    extension,
+    typeLabel,
+  };
+  return {
+    ok: true,
+    files: files.map((f) => (f.id === fileId ? renamedFile : f)),
+    renamedFile,
+  };
+}
+
+export const CURATED_TIMEZONES = [
+  'UTC',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'America/Toronto',
+  'America/Sao_Paulo',
+  'Europe/London',
+  'Europe/Paris',
+  'Europe/Berlin',
+  'Europe/Amsterdam',
+  'Africa/Lagos',
+  'Asia/Dubai',
+  'Asia/Kolkata',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Australia/Sydney',
+  '(UTC-08:00) Pacific Time',
+  '(UTC-05:00) Eastern Time',
+  '(UTC+00:00) London / UTC',
+  '(UTC+01:00) West Africa / Berlin',
+] as const;
+
+export function isValidWorkspaceTimezone(timezone: string): boolean {
+  const clean = timezone.trim();
+  if (!clean || clean.length > 80) return false;
+  // Support display labels like "(UTC-08:00) Pacific Time"
+  if (/^\((?:UTC|GMT)(?:[+-](?:0\d|1\d|2[0-3]):[0-5]\d)?\)\s+[A-Za-z][A-Za-z0-9\s/_-]{2,}$/.test(clean)) {
+    return true;
+  }
+  // Standard IANA timezone validation via Intl
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: clean });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function validateProfileSettings(
+  profile: ProfileSettings
+): { valid: true } | { valid: false; error: string } {
+  if (!profile.fullName.trim()) {
+    return { valid: false, error: 'Full name is required.' };
+  }
+  const email = profile.email.trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { valid: false, error: 'Please enter a valid email address.' };
+  }
+  if (!profile.role.trim()) {
+    return { valid: false, error: 'Role is required.' };
+  }
+  if (!isValidWorkspaceTimezone(profile.timezone)) {
+    return {
+      valid: false,
+      error:
+        'Please enter a valid timezone (e.g. America/Los_Angeles, Europe/London, UTC, or (UTC-08:00) Pacific Time).',
+    };
+  }
+  return { valid: true };
+}
+
 

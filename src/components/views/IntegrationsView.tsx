@@ -29,6 +29,7 @@ interface IntegrationsViewProps {
     geminiConfigured: boolean;
     connectedToolkits: string[];
   } | null;
+  requestedIntegrations?: string[];
 }
 
 const CATEGORY_TABS: Array<{
@@ -49,6 +50,7 @@ export function IntegrationsView({
   onInspectIntegration,
   onOpenRequestIntegration,
   backendStatus,
+  requestedIntegrations = [],
 }: IntegrationsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] =
@@ -273,6 +275,24 @@ export function IntegrationsView({
                 We&apos;re constantly adding new tools to make Orbit even more
                 powerful.
               </p>
+
+              {requestedIntegrations.length > 0 && (
+                <div className="mt-3.5 border-t border-orbit-border-subtle pt-3">
+                  <div className="text-[11px] font-semibold tracking-wider text-orbit-muted uppercase">
+                    Requested tools ({requestedIntegrations.length})
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {requestedIntegrations.map((name) => (
+                      <span
+                        key={name}
+                        className="inline-flex items-center rounded-full border border-orbit-border bg-orbit-surface-soft px-2.5 py-0.5 text-[11.5px] font-medium text-orbit-ink-secondary"
+                      >
+                        {name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <button
                 type="button"

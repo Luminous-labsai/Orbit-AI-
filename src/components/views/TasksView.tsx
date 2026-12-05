@@ -88,6 +88,7 @@ interface TasksViewProps {
   onShareArtifact?: (artifact: ArtifactItem, target?: string) => void;
   onShareCurrentTask?: () => void;
   onOpenIntegrations?: () => void;
+  onConnectIntegration?: (integrationId: string) => void;
   onScheduleFromTask: (title: string, prompt?: string) => void;
   onOpenSourceFile: (filename: string) => void;
   onNewChat: () => void;
@@ -142,6 +143,7 @@ export function TasksView({
   onShareArtifact,
   onShareCurrentTask,
   onOpenIntegrations,
+  onConnectIntegration,
   onScheduleFromTask,
   onOpenSourceFile,
   onNewChat,
@@ -803,8 +805,8 @@ export function TasksView({
       </div>
 
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 border-t border-orbit-border-subtle ${
-          compact ? 'px-3 py-1.5 sm:px-4 sm:py-2.5' : 'px-3.5 py-2.5 sm:px-4 sm:py-2.5'
+        className={`flex flex-col gap-2 border-t border-orbit-border-subtle sm:flex-row sm:items-center sm:justify-between ${
+          compact ? 'px-3 py-2 sm:px-4 sm:py-2.5' : 'px-3.5 py-2.5 sm:px-4 sm:py-2.5'
         }`}
       >
         <div className="flex flex-wrap items-center gap-1">
@@ -824,7 +826,8 @@ export function TasksView({
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] font-medium text-orbit-ink-body transition-colors hover:bg-orbit-subtle"
           >
             <Paperclip className="h-3.5 w-3.5 text-orbit-ink-secondary" />
-            <span>Attach files</span>
+            <span className="sm:hidden">Attach</span>
+            <span className="hidden sm:inline">Attach files</span>
           </button>
 
           <button
@@ -922,7 +925,7 @@ export function TasksView({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={handleMicToggle}
@@ -1052,7 +1055,7 @@ export function TasksView({
 
             {/* Pro Workspace Templates */}
             <section aria-labelledby="pro-templates-heading" className="mt-8 sm:mt-10">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between">
                 <h2
                   id="pro-templates-heading"
                   className="text-[15px] font-semibold text-orbit-ink"
@@ -1073,6 +1076,8 @@ export function TasksView({
                     prompt: 'Conduct deep web market research on AI agent workflows, analyze competitor pricing, and create a structured comparison matrix in table format.',
                     mode: 'research' as AgentMode,
                     sources: ['Market research.xlsx'],
+                    requiredIntegrationId: undefined as string | undefined,
+                    requiredIntegrationName: undefined as string | undefined,
                   },
                   {
                     id: 'tpl-2',
@@ -1081,6 +1086,8 @@ export function TasksView({
                     prompt: 'Draft a structured Q3 launch brief summarizing key milestones, owners, and risks from Product roadmap.docx, and save it in my connected Google Docs account.',
                     mode: 'agent' as AgentMode,
                     sources: ['Product roadmap.docx'],
+                    requiredIntegrationId: 'int-google-docs',
+                    requiredIntegrationName: 'Google Docs',
                   },
                   {
                     id: 'tpl-3',
@@ -1089,15 +1096,23 @@ export function TasksView({
                     prompt: 'Review the workspace code architecture, verify TypeScript type safety, and generate a robust TypeScript utility module in code artifact format.',
                     mode: 'swarm' as AgentMode,
                     sources: [],
+                    requiredIntegrationId: undefined as string | undefined,
+                    requiredIntegrationName: undefined as string | undefined,
                   },
                 ].map((tpl) => {
                   const availableSources = tpl.sources.filter((name) =>
                     libraryFiles.some((f) => f.name.toLowerCase() === name.toLowerCase())
                   );
+                  const requiredIntegration = tpl.requiredIntegrationId
+                    ? integrations.find((i) => i.id === tpl.requiredIntegrationId)
+                    : undefined;
+                  const integrationReady = !requiredIntegration || requiredIntegration.connected;
+
                   return (
-                    <button
+                    <div
                       key={tpl.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => {
                         setValidationError(null);
                         onAgentModeChange(tpl.mode);
@@ -1109,20 +1124,75 @@ export function TasksView({
                           sources: availableSources,
                         });
                       }}
-                      className="group flex cursor-pointer flex-col rounded-2xl border border-orbit-border bg-gradient-to-br from-orbit-surface to-orbit-surface-soft p-4 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-orbit-teal hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setValidationError(null);
+                          onAgentModeChange(tpl.mode);
+                          if (availableSources.length > 0) {
+                            onAttachFiles(availableSources);
+                          }
+                          onRunTask(tpl.prompt, {
+                            mode: tpl.mode,
+                            sources: availableSources,
+                          });
+                        }
+                      }}
+                      className="group flex cursor-pointer flex-col justify-between rounded-2xl border border-orbit-border bg-gradient-to-br from-orbit-surface to-orbit-surface-soft p-4 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-orbit-teal hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[14px] font-semibold text-orbit-ink">
-                          {tpl.title}
-                        </span>
-                        <span className="shrink-0 rounded-full bg-orbit-teal-soft px-2 py-0.5 text-[10.5px] font-semibold text-orbit-teal">
-                          Pro
-                        </span>
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[14px] font-semibold text-orbit-ink">
+                            {tpl.title}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-orbit-teal-soft px-2 py-0.5 text-[10.5px] font-semibold text-orbit-teal">
+                            Pro
+                          </span>
+                        </div>
+                        <p className="mt-2.5 text-[12px] leading-relaxed text-orbit-muted">
+                          {tpl.description}
+                        </p>
                       </div>
-                      <p className="mt-2.5 text-[12px] leading-relaxed text-orbit-muted">
-                        {tpl.description}
-                      </p>
-                    </button>
+
+                      {tpl.requiredIntegrationName && (
+                        <div className="mt-3 flex items-center justify-between gap-2 border-t border-orbit-border-subtle pt-2.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                              integrationReady
+                                ? 'bg-orbit-teal-soft text-orbit-teal'
+                                : 'bg-orbit-pill text-orbit-muted-2'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                integrationReady ? 'bg-orbit-teal' : 'bg-amber-500'
+                              }`}
+                            />
+                            <span>
+                              {integrationReady
+                                ? `${tpl.requiredIntegrationName} connected`
+                                : `${tpl.requiredIntegrationName} not connected`}
+                            </span>
+                          </span>
+                          {!integrationReady && (onConnectIntegration || onOpenIntegrations) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (onConnectIntegration && tpl.requiredIntegrationId) {
+                                  onConnectIntegration(tpl.requiredIntegrationId);
+                                } else {
+                                  onOpenIntegrations?.();
+                                }
+                              }}
+                              className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold text-orbit-teal hover:bg-orbit-teal-soft"
+                            >
+                              Connect
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -1147,7 +1217,7 @@ export function TasksView({
                 )}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <div className="flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto sm:shrink-0 sm:flex-nowrap sm:gap-2">
                 {onToggleCanvasMode && (
                   <div className="flex items-center rounded-lg border border-orbit-border bg-orbit-surface p-0.5">
                     <button
@@ -1281,6 +1351,7 @@ export function TasksView({
                     onScheduleFromMessage={onScheduleFromTask}
                     onClickCitation={onOpenSourceFile}
                     onOpenIntegrations={onOpenIntegrations}
+                    onConnectIntegration={onConnectIntegration}
                     onNotify={(t) => onNotify(t)}
                   />
                   <div ref={threadEndRef} />

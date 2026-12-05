@@ -6,6 +6,7 @@ import {
   Cloud,
   Database,
   Loader2,
+  LocateFixed,
   LogOut,
   Moon,
   RefreshCw,
@@ -22,7 +23,11 @@ import {
   ProfileSettings,
   SettingsTab,
 } from '../../types/orbit';
-import { getProfileInitials } from '../../utils/orbitState';
+import {
+  CURATED_TIMEZONES,
+  getProfileInitials,
+  validateProfileSettings,
+} from '../../utils/orbitState';
 import { TealSwitch } from '../OrbitIcons';
 
 interface SupabaseStatusViewInfo {
@@ -157,14 +162,16 @@ export function SettingsView({
     }
   };
 
+  const hasUnsavedProfileChanges =
+    draftProfile.fullName.trim() !== profile.fullName.trim() ||
+    draftProfile.email.trim() !== profile.email.trim() ||
+    draftProfile.role.trim() !== profile.role.trim() ||
+    draftProfile.timezone.trim() !== profile.timezone.trim();
+
   const handleSaveProfile = async () => {
-    if (!draftProfile.fullName.trim()) {
-      setProfileError('Full name cannot be empty.');
-      return;
-    }
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(draftProfile.email.trim())) {
-      setProfileError('Please enter a valid workspace email address.');
+    const validation = validateProfileSettings(draftProfile);
+    if (!validation.valid) {
+      setProfileError(validation.error || 'Please check your profile fields.');
       return;
     }
     setProfileError(null);
@@ -492,13 +499,18 @@ export function SettingsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+                  <label
+                    htmlFor="profile-role-input"
+                    className="block text-[13px] font-medium text-orbit-ink-secondary"
+                  >
                     Role
                   </label>
                   <input
+                    id="profile-role-input"
                     type="text"
                     value={draftProfile.role}
                     onChange={(e) => {
+                      setProfileError(null);
                       setSavedMessage(null);
                       setDraftProfile((prev) => ({ ...prev, role: e.target.value }));
                     }}
@@ -506,32 +518,70 @@ export function SettingsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-[13px] font-medium text-orbit-ink-secondary">
-                    Timezone
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="profile-timezone-input"
+                      className="block text-[13px] font-medium text-orbit-ink-secondary"
+                    >
+                      Timezone
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                          if (detected) {
+                            setProfileError(null);
+                            setSavedMessage(null);
+                            setDraftProfile((prev) => ({ ...prev, timezone: detected }));
+                          }
+                        } catch {
+                          // Ignore browser timezone lookup error
+                        }
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-orbit-teal hover:bg-orbit-teal-soft"
+                    >
+                      <LocateFixed className="h-3 w-3" />
+                      <span>Detect</span>
+                    </button>
+                  </div>
                   <input
+                    id="profile-timezone-input"
                     type="text"
+                    list="orbit-timezone-options"
                     value={draftProfile.timezone}
                     onChange={(e) => {
+                      setProfileError(null);
                       setSavedMessage(null);
                       setDraftProfile((prev) => ({ ...prev, timezone: e.target.value }));
                     }}
+                    placeholder="e.g., America/Los_Angeles"
                     className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[14px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
                   />
+                  <datalist id="orbit-timezone-options">
+                    {CURATED_TIMEZONES.map((tz) => (
+                      <option key={tz} value={tz} />
+                    ))}
+                  </datalist>
                 </div>
               </div>
 
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-orbit-border-subtle pt-5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {profileError && (
-                    <span className="text-[13px] font-medium text-orbit-danger">
+                    <span role="alert" className="text-[13px] font-medium text-orbit-danger">
                       {profileError}
                     </span>
                   )}
-                  {savedMessage && (
+                  {!profileError && savedMessage && (
                     <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-orbit-teal">
                       <Check className="h-4 w-4" />
                       <span>{savedMessage}</span>
+                    </span>
+                  )}
+                  {!profileError && !savedMessage && hasUnsavedProfileChanges && (
+                    <span className="inline-flex items-center rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[12px] font-medium text-amber-700 dark:text-amber-300">
+                      Unsaved changes
                     </span>
                   )}
                 </div>
@@ -794,7 +844,7 @@ export function SettingsView({
                     Start screen
                   </div>
                   <div className="text-[12.5px] text-orbit-muted">
-                    Default section when opening a new workspace tab.
+                    Default view on app launch and new workspace tabs.
                   </div>
                 </div>
                 <select

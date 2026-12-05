@@ -369,17 +369,25 @@ export function planAgentTurn(params: {
 
   const wantsSlides =
     /\b(slide|slides|deck|presentation)\b/.test(lower);
-  const wantsTable =
-    /\b(compar\w*|pricing|matrix|table|benchmark)\b/.test(lower);
   const prohibitsCode =
     /\b(?:without|no|don't|do\s+not|never|avoid)\s+(?:writing\s+|generating\s+|creating\s+|any\s+|custom\s+)*code\b/i.test(
       lower
     );
+  const wantsMarkup =
+    !prohibitsCode &&
+    /\b(html|htm|svg|css|jsx|tsx)\b/.test(lower);
   const wantsCode =
     !prohibitsCode &&
-    /\b(typescript|javascript|python|sql|bash|script|function|snippet|refactor|component|algorithm)\b|write\s+(a\s+|the\s+)?code\b|source\s+code/.test(
-      lower
-    );
+    (wantsMarkup ||
+      /\b(typescript|javascript|python|sql|bash|script|function|snippet|refactor|component|algorithm)\b|write\s+(a\s+|the\s+)?code\b|source\s+code/.test(
+        lower
+      ));
+  const isComparisonRequest = /\b(compar\w*|matrix|vs\.?|benchmark)\b/.test(lower);
+  const wantsTable =
+    !wantsCode &&
+    (isComparisonRequest ||
+      /\btable\b/.test(lower) ||
+      /\bpricing\b.*\b(table|matrix|tiers?|plans?|compar\w*)\b/.test(lower));
 
   const mentionsExternalApp =
     /\b(slack|gmail|email|google\s*docs?|notion|calendar|drive)\b/.test(lower);
@@ -392,8 +400,14 @@ export function planAgentTurn(params: {
     ((mentionsExternalApp && hasWriteVerb) ||
       /\b(send|share|post)\b.*\b(to|in|on|via)\b/.test(lower));
 
+  const sanitizedPrompt = cleanPrompt
+    .replace(/[\r\n`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const shortTitle =
-    cleanPrompt.length > 36 ? `${cleanPrompt.slice(0, 33).trim()}...` : cleanPrompt;
+    sanitizedPrompt.length > 36
+      ? `${sanitizedPrompt.slice(0, 33).trim()}...`
+      : sanitizedPrompt;
 
   const artifactId = `artifact-${Date.now()}`;
   const version = (params.existingArtifact?.version ?? 0) + 1;
@@ -444,10 +458,28 @@ export function planAgentTurn(params: {
           },
         ],
       };
+    } else if (wantsCode) {
+      artifact = wantsMarkup
+        ? {
+            id: artifactId,
+            title: shortTitle,
+            kind: 'code',
+            version,
+            updatedAt: 'Just now',
+            content: `\`\`\`html\n<section style="font-family:Inter,system-ui,sans-serif;max-width:340px;margin:24px auto;padding:24px;border:1px solid #e5e7eb;border-radius:16px;background:#ffffff;color:#111827;">\n  <div style="font-size:12px;font-weight:600;color:#c2410c;text-transform:uppercase;letter-spacing:0.06em;">Pro Plan</div>\n  <div style="margin-top:8px;font-size:32px;font-weight:700;">$24 <span style="font-size:14px;font-weight:500;color:#6b7280;">/ seat / mo</span></div>\n  <p style="margin:10px 0 16px;font-size:14px;color:#4b5563;">Full Canvas workspace, connectors, and scheduled briefs.</p>\n  <ul style="margin:0 0 18px;padding-left:18px;font-size:13px;line-height:1.7;color:#374151;">\n    <li>Unlimited Library & Canvas exports</li>\n    <li>Approval-gated Slack & Gmail actions</li>\n  </ul>\n  <button style="width:100%;padding:10px 14px;border:none;border-radius:10px;background:#111827;color:#ffffff;font-weight:600;cursor:pointer;">Start workspace</button>\n</section>\n\`\`\``,
+          }
+        : {
+            id: artifactId,
+            title: `Script: ${shortTitle}`,
+            kind: 'code',
+            version,
+            updatedAt: 'Just now',
+            content: `\`\`\`typescript\n// Orbit workflow automation handler\nexport async function runOrbitDigest(sources: string[]) {\n  const findings = await Promise.all(\n    sources.map((src) => analyzeWorkspaceSource(src))\n  );\n  return {\n    generatedAt: new Date().toISOString(),\n    highlights: findings.slice(0, 3),\n    requiresApproval: true,\n  };\n}\n\`\`\``,
+          };
     } else if (wantsTable) {
       artifact = {
         id: artifactId,
-        title: `Comparison: ${shortTitle}`,
+        title: isComparisonRequest ? `Comparison: ${shortTitle}` : shortTitle,
         kind: 'table',
         version,
         updatedAt: 'Just now',
@@ -461,15 +493,6 @@ export function planAgentTurn(params: {
             ['Workspace Connectors', 'Drive, Slack, Web search', 'Limited webhooks', 'High'],
           ],
         },
-      };
-    } else if (wantsCode) {
-      artifact = {
-        id: artifactId,
-        title: `Script: ${shortTitle}`,
-        kind: 'code',
-        version,
-        updatedAt: 'Just now',
-        content: `\`\`\`typescript\n// Orbit workflow automation handler\nexport async function runOrbitDigest(sources: string[]) {\n  const findings = await Promise.all(\n    sources.map((src) => analyzeWorkspaceSource(src))\n  );\n  return {\n    generatedAt: new Date().toISOString(),\n    highlights: findings.slice(0, 3),\n    requiresApproval: true,\n  };\n}\n\`\`\``,
       };
     } else {
       artifact = {

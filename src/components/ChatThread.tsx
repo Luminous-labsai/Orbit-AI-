@@ -34,6 +34,7 @@ interface ChatThreadProps {
   onScheduleFromMessage: (title: string, prompt?: string) => void;
   onClickCitation: (source: string) => void;
   onOpenIntegrations?: () => void;
+  onConnectIntegration?: (integrationId: string) => void;
   onNotify: (title: string) => void;
 }
 
@@ -51,6 +52,7 @@ export function ChatThread({
   onScheduleFromMessage,
   onClickCitation,
   onOpenIntegrations,
+  onConnectIntegration,
   onNotify,
 }: ChatThreadProps) {
   const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
@@ -556,15 +558,36 @@ export function ChatThread({
                       {msg.approval.resultMessage ||
                         `Blocked: Connect ${msg.approval.integrationName} in Integrations before dispatching.`}
                     </span>
-                    {onOpenIntegrations && (
-                      <button
-                        type="button"
-                        onClick={onOpenIntegrations}
-                        className="shrink-0 cursor-pointer rounded-lg border border-orbit-danger-border bg-orbit-surface px-2.5 py-1 text-[11.5px] font-semibold text-orbit-ink hover:bg-orbit-subtle"
-                      >
-                        Open Integrations
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(msg.approval.integrationName.toLowerCase().includes('gmail') ||
+                        msg.approval.actionTitle.toLowerCase().includes('email')) && (
+                        <a
+                          href={`mailto:?subject=${encodeURIComponent(
+                            msg.approval.actionTitle
+                          )}&body=${encodeURIComponent(msg.approval.payloadPreview)}`}
+                          className="shrink-0 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[11.5px] font-semibold text-orbit-ink-secondary hover:bg-orbit-subtle"
+                        >
+                          Open in Mail app
+                        </a>
+                      )}
+                      {(onConnectIntegration || onOpenIntegrations) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onConnectIntegration && msg.approval?.integrationId) {
+                              onConnectIntegration(msg.approval.integrationId);
+                            } else {
+                              onOpenIntegrations?.();
+                            }
+                          }}
+                          className="shrink-0 cursor-pointer rounded-lg border border-orbit-danger-border bg-orbit-surface px-2.5 py-1 text-[11.5px] font-semibold text-orbit-ink hover:bg-orbit-subtle"
+                        >
+                          {msg.approval.integrationId
+                            ? `Connect ${msg.approval.integrationName}`
+                            : 'Open Integrations'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] font-medium text-orbit-teal">

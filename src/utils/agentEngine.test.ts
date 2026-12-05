@@ -327,3 +327,17 @@ test('extractMarkdownTablesToCsv exports parsed markdown tables cleanly as RFC-4
   assert.ok(exported.csv.includes('INV-001,"Partial, ""WHT"" withheld"'));
   assert.ok(exported.csv.includes("Check,'=SUM(A1:A2)"));
 });
+
+test('planAgentTurn classifies HTML pricing cards as HTML code artifacts without Comparison prefix', () => {
+  const turn = planAgentTurn({
+    prompt: 'Build an HTML pricing card component for Orbit Pro',
+    mode: 'agent',
+    attachedSources: [],
+    privacy: INITIAL_PRIVACY_SETTINGS,
+    canvasMode: true,
+  });
+  assert.equal(turn.artifact?.kind, 'code');
+  assert.ok(!turn.artifact?.title.startsWith('Comparison:'));
+  assert.ok(turn.artifact?.content.includes('```html'));
+});
+

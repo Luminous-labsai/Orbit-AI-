@@ -23,14 +23,24 @@ import {
   getProfileInitials,
   hasBlockedDragMime,
   inferLibraryFileExtension,
+  isDuplicateAutomationPair,
+  isDuplicateScheduleTitle,
+  isValidWorkspaceTimezone,
   openOrAddWorkspaceTab,
   persistTheme,
   pruneExpiredWorkspaceData,
   readStoredTheme,
+  renameLibraryFile,
+  renameWorkspaceTab,
+  resolveInitialLaunchTabs,
+  resolveTabForRecentTask,
   resolveToastVariant,
   toggleAutomationInList,
   toggleIntegrationInList,
   toggleScheduleInList,
+  updateAutomationRule,
+  updateScheduleItem,
+  validateProfileSettings,
   validateTaskPrompt,
   validateWorkspaceUploadFiles,
 } from './orbitState';
@@ -152,7 +162,7 @@ test('generateTaskOutput formats highlights and citations', () => {
   assert.equal(out.outputHighlights.length, 3);
 });
 
-test('openOrAddWorkspaceTab updates active tab view and label', () => {
+test('openOrAddWorkspaceTab updates active tab view and label while honoring customTitle', () => {
   const singleResult = openOrAddWorkspaceTab(INITIAL_TABS, 'tab-orbit-main', 'library');
   assert.equal(singleResult.tabs[0].view, 'library');
   assert.equal(singleResult.tabs[0].title, 'Orbit');
@@ -172,6 +182,11 @@ test('openOrAddWorkspaceTab updates active tab view and label', () => {
   );
   assert.equal(restoredTasksTitle.tabs[1].view, 'tasks');
   assert.equal(restoredTasksTitle.tabs[1].title, 'CarbonTrack AI Executi…');
+
+  const customRenamed = renameWorkspaceTab(multiResult.tabs, 'tab-2', 'Q2 Launch Prep');
+  assert.equal(customRenamed[1].customTitle, 'Q2 Launch Prep');
+  const navigatedCustom = openOrAddWorkspaceTab(customRenamed, 'tab-2', 'automations');
+  assert.equal(navigatedCustom.tabs[1].title, 'Q2 Launch Prep');
 });
 
 test('readStoredTheme, persistTheme, and applyThemePreference manage dark mode state', () => {
@@ -322,10 +337,11 @@ test('validateTaskPrompt enforces non-empty and 40,000-char ceiling', () => {
   assert.match(over.error || '', /40,000/);
 });
 
-test('validateWorkspaceUploadFiles rejects executable binaries and allows documents', () => {
+test('validateWorkspaceUploadFiles rejects executable binaries and 0-byte empty files while allowing documents', () => {
   const result = validateWorkspaceUploadFiles([
     { name: 'payload.exe', type: 'application/x-msdownload', size: 1024 },
     { name: 'installer.msi', type: '', size: 2048 },
+    { name: 'empty.txt', type: 'text/plain', size: 0 },
     { name: 'notes.md', type: 'text/markdown', size: 512 },
     { name: 'script.ts', type: 'text/plain', size: 256 },
   ]);
@@ -335,7 +351,7 @@ test('validateWorkspaceUploadFiles rejects executable binaries and allows docume
   );
   assert.deepEqual(
     result.rejected.map((r) => r.name),
-    ['payload.exe', 'installer.msi']
+    ['payload.exe', 'installer.msi', 'empty.txt']
   );
   assert.equal(
     hasBlockedDragMime([{ kind: 'file', type: 'application/x-msdownload' }]),
@@ -377,3 +393,126 @@ test('finalizeInterruptedSessionMessages and findTabIdsWithActiveTask clean up a
   };
   assert.deepEqual(findTabIdsWithActiveTask(tabs, 'task-123'), ['tab-1']);
 });
+
+test('validateProfileSettings rejects invalid timezones and blank roles', () => {
+  assert.equal(isValidWorkspaceTimezone('America/Los_Angeles'), true);
+  assert.equal(isValidWorkspaceTimezone('(UTC-08:00) Pacific Time'), true);
+  assert.equal(isValidWorkspaceTimezone('not-a-valid-timezone-123'), false);
+
+  const badTz = validateProfileSettings({
+    fullName: 'Jordan Diaz',
+    email: 'jordan@orbit.ai',
+    role: 'Product Lead',
+    timezone: 'not-a-valid-timezone-123',
+  });
+  assert.equal(badTz.valid, false);
+
+  const blankRole = validateProfileSettings({
+    fullName: 'Jordan Diaz',
+    email: 'jordan@orbit.ai',
+    role: '   ',
+    timezone: 'UTC',
+  });
+  assert.equal(blankRole.valid, false);
+
+  const ok = validateProfileSettings({
+    fullName: 'Jordan Diaz',
+    email: 'jordan@orbit.ai',
+    role: 'Product Lead',
+    timezone: 'America/New_York',
+  });
+  assert.equal(ok.valid, true);
+});
+
+test('schedule and automation edit + duplicate validation helpers and library file rename work accurately', () => {
+  assert.equal(isDuplicateScheduleTitle(INITIAL_SCHEDULES, INITIAL_SCHEDULES[0].title.toLowerCase()), true);
+  assert.equal(
+    isDuplicateScheduleTitle(
+      INITIAL_SCHEDULES,
+      INITIAL_SCHEDULES[0].title.toLowerCase(),
+      INITIAL_SCHEDULES[0].id
+    ),
+    false
+  );
+  const editedScheds = updateScheduleItem(INITIAL_SCHEDULES, INITIAL_SCHEDULES[0].id, {
+    title: 'Updated Weekly Digest',
+    cadence: 'Fridays, 9:00 AM',
+    iconType: 'mail',
+    prompt: 'Summarize launch metrics',
+  });
+  assert.equal(editedScheds[0].title, 'Updated Weekly Digest');
+  assert.equal(editedScheds[0].iconType, 'mail');
+
+  assert.equal(
+    isDuplicateAutomationPair(
+      INITIAL_AUTOMATIONS,
+      INITIAL_AUTOMATIONS[0].trigger,
+      INITIAL_AUTOMATIONS[0].action
+    ),
+    true
+  );
+  const editedAutos = updateAutomationRule(INITIAL_AUTOMATIONS, INITIAL_AUTOMATIONS[0].id, {
+    trigger: 'When a meeting ends',
+    action: 'extract action items',
+  });
+  assert.equal(editedAutos[0].trigger, 'When a meeting ends');
+
+  const renameDup = renameLibraryFile(
+    INITIAL_LIBRARY_FILES,
+    INITIAL_LIBRARY_FILES[0].id,
+    INITIAL_LIBRARY_FILES[1].name
+  );
+  assert.equal(renameDup.ok, false);
+  const renameOk = renameLibraryFile(INITIAL_LIBRARY_FILES, INITIAL_LIBRARY_FILES[0].id, 'Q3 Roadmap.csv');
+  assert.equal(renameOk.ok, true);
+  if (renameOk.ok) {
+    assert.equal(renameOk.renamedFile.extension, 'XLSX');
+    assert.equal(renameOk.renamedFile.name, 'Q3 Roadmap.csv');
+  }
+});
+
+test('resolveInitialLaunchTabs honors defaultView on untouched reload and resolveTabForRecentTask prevents tab duplication', () => {
+  const emptySessions = {
+    'tab-orbit-main': createEmptyTabSession('agent'),
+  };
+  const launched = resolveInitialLaunchTabs(INITIAL_TABS, emptySessions, 'automations');
+  assert.equal(launched[0].view, 'automations');
+
+  const dirtySessions = {
+    'tab-orbit-main': {
+      ...createEmptyTabSession('agent'),
+      promptValue: 'Draft launch',
+      sessionDirty: true,
+    },
+  };
+  const kept = resolveInitialLaunchTabs(INITIAL_TABS, dirtySessions, 'automations');
+  assert.equal(kept[0].view, 'tasks');
+
+  const multiTabs = [
+    { id: 'tab-1', title: 'Task One', view: 'tasks' as const },
+    { id: 'tab-2', title: 'Task Two', view: 'tasks' as const },
+  ];
+  const multiSessions = {
+    'tab-1': { ...createEmptyTabSession(), activeRecentTaskId: 'task-a', sessionDirty: true },
+    'tab-2': { ...createEmptyTabSession(), activeRecentTaskId: 'task-b', sessionDirty: true },
+  };
+  assert.deepEqual(
+    resolveTabForRecentTask({
+      tabs: multiTabs,
+      activeTabId: 'tab-2',
+      sessionsByTabId: multiSessions,
+      taskId: 'task-a',
+    }),
+    { action: 'focus', tabId: 'tab-1' }
+  );
+  assert.deepEqual(
+    resolveTabForRecentTask({
+      tabs: multiTabs,
+      activeTabId: 'tab-2',
+      sessionsByTabId: multiSessions,
+      taskId: 'task-c',
+    }),
+    { action: 'open-new' }
+  );
+});
+

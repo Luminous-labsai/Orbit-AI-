@@ -35,6 +35,7 @@ export interface PersistedWorkspaceSnapshot {
   profileSettings?: ProfileSettings;
   preferenceSettings?: PreferenceSettings;
   notificationSettings?: NotificationSettings;
+  requestedIntegrations?: string[];
 }
 
 export function sanitizeSessionsForStorage(
@@ -93,6 +94,7 @@ export function buildPersistedWorkspaceSnapshot(params: {
   profileSettings: ProfileSettings;
   preferenceSettings: PreferenceSettings;
   notificationSettings: NotificationSettings;
+  requestedIntegrations?: string[];
 }): PersistedWorkspaceSnapshot {
   const includeHistory = params.privacySettings.useTaskHistory;
   return {
@@ -121,6 +123,7 @@ export function buildPersistedWorkspaceSnapshot(params: {
     profileSettings: params.profileSettings,
     preferenceSettings: params.preferenceSettings,
     notificationSettings: params.notificationSettings,
+    requestedIntegrations: params.requestedIntegrations,
   };
 }
 

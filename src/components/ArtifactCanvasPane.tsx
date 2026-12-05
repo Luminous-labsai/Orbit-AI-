@@ -25,12 +25,13 @@ import {
   X,
 } from 'lucide-react';
 import { ArtifactItem, IntegrationItem } from '../types/orbit';
-import { MarkdownRenderer, renderInlineMarkdown } from './MarkdownRenderer';
+import { MarkdownRenderer, ScrollableTableWrapper, renderInlineMarkdown } from './MarkdownRenderer';
 import {
   extractPreviewableMarkup,
   extractPrimaryCodeBlock,
   parseSlidesFromMarkdown,
   parseTableFromMarkdown,
+  serializeSlidesToMarkdown,
 } from '../utils/workspaceMemory';
 import { formatShortTimestamp } from '../utils/schedulerEngine';
 
@@ -375,28 +376,30 @@ export function ArtifactCanvasPane({
         </div>
 
         <div className="flex w-full shrink-0 items-center justify-end gap-0.5 sm:w-auto sm:gap-1">
-          {primaryCodeBlock?.runnableLanguage && (
-            <button
-              type="button"
-              disabled={sandboxRunning}
-              onClick={() => void handleRunInSandbox()}
-              aria-label="Run code in isolated sandbox"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-orbit-teal-soft px-2 py-1 text-[11px] font-semibold text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:cursor-wait disabled:opacity-60 sm:text-[11.5px]"
-            >
-              {sandboxRunning ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Play className="h-3 w-3 fill-current" />
-              )}
-              <span className="hidden sm:inline">Run in Sandbox</span>
-            </button>
-          )}
-          {previewableMarkup && (
+          {artifact.kind !== 'slides' &&
+            artifact.kind !== 'table' &&
+            primaryCodeBlock?.runnableLanguage && (
+              <button
+                type="button"
+                disabled={sandboxRunning}
+                onClick={() => void handleRunInSandbox()}
+                aria-label="Run code in isolated sandbox"
+                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg bg-orbit-teal-soft px-2.5 py-1.5 text-[11px] font-semibold text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:cursor-wait disabled:opacity-60 sm:min-h-0 sm:px-2 sm:py-1 sm:text-[11.5px]"
+              >
+                {sandboxRunning ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Play className="h-3 w-3 fill-current" />
+                )}
+                <span className="hidden sm:inline">Run in Sandbox</span>
+              </button>
+            )}
+          {artifact.kind !== 'slides' && previewableMarkup && (
             <button
               type="button"
               onClick={() => setShowHtmlPreview((prev) => !prev)}
               aria-label={showHtmlPreview ? 'View markup source' : 'Preview rendered HTML'}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors sm:text-[11.5px] ${
+              className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 sm:text-[11.5px] ${
                 showHtmlPreview
                   ? 'bg-orbit-lavender text-orbit-lavender-text'
                   : 'text-orbit-ink-secondary hover:bg-orbit-pill'
@@ -406,43 +409,47 @@ export function ArtifactCanvasPane({
               <span className="hidden sm:inline">{showHtmlPreview ? 'Source' : 'Preview HTML'}</span>
             </button>
           )}
-          {artifact.kind !== 'slides' && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isEditing) {
-                  handleCancelManualEdit();
-                } else {
-                  setEditDraft(artifact.content);
-                  setIsEditing(true);
-                }
-              }}
-              aria-label={isEditing ? 'Cancel artifact edit' : 'Edit artifact'}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium transition-colors sm:text-[12px] ${
-                isEditing
-                  ? 'bg-orbit-lavender text-orbit-lavender-text'
-                  : 'text-orbit-ink-secondary hover:bg-orbit-pill'
-              }`}
-            >
-              {isEditing ? (
-                <>
-                  <Eye className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Preview</span>
-                </>
-              ) : (
-                <>
-                  <Edit3 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Edit</span>
-                </>
-              )}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (isEditing) {
+                handleCancelManualEdit();
+              } else {
+                const initialDraft =
+                  artifact.kind === 'slides' &&
+                  slides.length > 0 &&
+                  !parseSlidesFromMarkdown(artifact.content)
+                    ? serializeSlidesToMarkdown(artifact.title, slides)
+                    : artifact.content;
+                setEditDraft(initialDraft);
+                setIsEditing(true);
+              }
+            }}
+            aria-label={isEditing ? 'Cancel artifact edit' : 'Edit artifact'}
+            className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 sm:text-[12px] ${
+              isEditing
+                ? 'bg-orbit-lavender text-orbit-lavender-text'
+                : 'text-orbit-ink-secondary hover:bg-orbit-pill'
+            }`}
+          >
+            {isEditing ? (
+              <>
+                <Eye className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Preview</span>
+              </>
+            ) : (
+              <>
+                <Edit3 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Edit</span>
+              </>
+            )}
+          </button>
 
           <button
             type="button"
             onClick={handleCopy}
             aria-label="Copy artifact"
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink"
+            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink sm:h-7 sm:w-7"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-orbit-teal" />
@@ -459,7 +466,7 @@ export function ArtifactCanvasPane({
               aria-expanded={exportMenuOpen}
               aria-label="Export artifact in multiple formats"
               title="Export artifact"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium transition-colors sm:text-[12px] ${
+              className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 sm:text-[12px] ${
                 exportMenuOpen
                   ? 'bg-orbit-lavender text-orbit-lavender-text'
                   : 'text-orbit-ink-secondary hover:bg-orbit-pill'
@@ -649,7 +656,7 @@ export function ArtifactCanvasPane({
             onClick={() => onShareArtifact?.(artifact, 'Workspace link')}
             aria-label="Share artifact with workspace"
             title="Share"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-orbit-ink-secondary transition-colors hover:bg-orbit-pill hover:text-orbit-ink"
+            className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-orbit-ink-secondary transition-colors hover:bg-orbit-pill hover:text-orbit-ink sm:min-h-0 sm:px-2 sm:py-1"
           >
             <Share2 className="h-3.5 w-3.5 text-orbit-teal" />
             <span>Share</span>
@@ -660,7 +667,7 @@ export function ArtifactCanvasPane({
             onClick={() => onSaveToLibrary(artifact)}
             aria-label="Save artifact to Library"
             title="Save to Library"
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink"
+            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink sm:h-8 sm:w-8"
           >
             <FolderPlus className="h-4 w-4" />
           </button>
@@ -669,7 +676,7 @@ export function ArtifactCanvasPane({
             type="button"
             onClick={onClose}
             aria-label="Close Artifact Canvas"
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink"
+            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-orbit-muted hover:bg-orbit-pill hover:text-orbit-ink sm:h-8 sm:w-8"
           >
             <X className="h-4 w-4" />
           </button>
@@ -784,14 +791,14 @@ export function ArtifactCanvasPane({
         ) : artifact.kind === 'table' && hasEmbeddedPipeTable ? (
           <MarkdownRenderer content={artifact.content} />
         ) : artifact.kind === 'table' && artifact.tableData ? (
-          <div className="overflow-x-auto rounded-xl border border-orbit-border">
-            <table className="w-full border-collapse text-left text-[13px]">
+          <ScrollableTableWrapper>
+            <table className="w-full border-collapse text-left text-[12.5px] sm:text-[13px]">
               <thead className="bg-orbit-surface-soft text-orbit-ink-secondary">
                 <tr>
                   {artifact.tableData.headers.map((h, i) => (
                     <th
                       key={i}
-                      className="border-b border-orbit-border-soft px-3.5 py-2.5 font-semibold"
+                      className="border-b border-orbit-border-soft px-2.5 py-2 font-semibold sm:px-3.5 sm:py-2.5"
                     >
                       {renderInlineMarkdown(h)}
                     </th>
@@ -802,7 +809,10 @@ export function ArtifactCanvasPane({
                 {artifact.tableData.rows.map((row, rIdx) => (
                   <tr key={rIdx} className="hover:bg-orbit-surface-soft/60">
                     {row.map((cell, cIdx) => (
-                      <td key={cIdx} className="px-3.5 py-2.5 text-orbit-ink-body">
+                      <td
+                        key={cIdx}
+                        className="px-2.5 py-2 text-orbit-ink-body sm:px-3.5 sm:py-2.5"
+                      >
                         {renderInlineMarkdown(cell)}
                       </td>
                     ))}
@@ -810,7 +820,7 @@ export function ArtifactCanvasPane({
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollableTableWrapper>
         ) : showHtmlPreview && previewableMarkup ? (
           <div className="overflow-hidden rounded-xl border border-orbit-border bg-white">
             <div className="flex items-center justify-between border-b border-orbit-border-soft bg-orbit-surface-soft px-3 py-1.5 text-[11px] font-medium text-orbit-muted">

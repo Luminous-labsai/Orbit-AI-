@@ -66,11 +66,31 @@ export function formatShortWorkspaceDate(date: Date = new Date()): string {
 }
 
 export function formatFileSizeLabel(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '1 KB';
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
   if (bytes >= 1024 * 1024) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export function buildUniqueUploadedFilename(
+  rawName: string,
+  existingNames: Iterable<string>
+): string {
+  const sanitized = (rawName || 'Uploaded file').trim() || 'Uploaded file';
+  const taken = new Set(Array.from(existingNames, (n) => n.trim().toLowerCase()));
+  if (!taken.has(sanitized.toLowerCase())) {
+    return sanitized;
+  }
+  const dotIdx = sanitized.lastIndexOf('.');
+  const hasExt = dotIdx > 0;
+  const stem = hasExt ? sanitized.slice(0, dotIdx) : sanitized;
+  const ext = hasExt ? sanitized.slice(dotIdx) : '';
+  let suffix = 2;
+  while (taken.has(`${stem} (${suffix})${ext}`.toLowerCase())) {
+    suffix += 1;
+  }
+  return `${stem} (${suffix})${ext}`;
 }
 
 export function inferMimeTypeFromName(filename: string, providedType?: string): string {
@@ -322,6 +342,12 @@ export function parseSlidesFromMarkdown(markdown: string): SlideItem[] | undefin
         continue;
       }
 
+      // Inside an explicit Slide N section, keep non-Slide subheadings (### / ####) as bold bullets in the current slide
+      if (current?.slideNum !== undefined && !slideNum && hashes >= 3 && titleText) {
+        current.bodyLines.push(`- **${titleText}**`);
+        continue;
+      }
+
       if (isSlideHeading && titleText) {
         if (slideNum) explicitSlideCount += 1;
         if (current) sections.push(current);
@@ -412,6 +438,23 @@ export function parseSlidesFromMarkdown(markdown: string): SlideItem[] | undefin
     });
 
   return parsed.length > 0 ? parsed : undefined;
+}
+
+export function serializeSlidesToMarkdown(
+  deckTitle: string,
+  slides: SlideItem[]
+): string {
+  const header = `# ${deckTitle.trim() || 'Slide Deck'}`;
+  const slideBlocks = slides.map((slide, index) => {
+    const cleanNumMatch = slide.kicker?.match(/Slide\s+(\d+)/i);
+    const num = cleanNumMatch ? Number(cleanNumMatch[1]) : index + 1;
+    const bullets = slide.bullets.map((b) => `- ${b}`);
+    if (slide.note?.trim()) {
+      bullets.push(`Speaker note: ${slide.note.trim()}`);
+    }
+    return [`### Slide ${num}: ${slide.title}`, ...bullets].join('\n');
+  });
+  return [header, ...slideBlocks].join('\n\n');
 }
 
 export function parseTableFromMarkdown(
@@ -888,7 +931,8 @@ export function normalizeClientSandboxLanguage(
   rawLang?: string
 ): 'javascript' | 'typescript' | 'python' | 'bash' | 'json' | undefined {
   const lower = (rawLang || '').trim().toLowerCase();
-  if (!lower || lower === 'js' || lower === 'javascript' || lower === 'node' || lower === 'mjs') {
+  if (!lower) return undefined;
+  if (lower === 'js' || lower === 'javascript' || lower === 'node' || lower === 'mjs') {
     return 'javascript';
   }
   if (lower === 'ts' || lower === 'typescript') {
@@ -914,7 +958,7 @@ export function extractPrimaryCodeBlock(markdown: string): ExtractedCodeBlock | 
     const code = match[2].trim();
     if (code) {
       blocks.push({
-        language: (match[1] || 'javascript').trim().toLowerCase(),
+        language: (match[1] || 'text').trim().toLowerCase(),
         code,
       });
     }

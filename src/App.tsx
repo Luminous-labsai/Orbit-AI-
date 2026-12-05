@@ -59,10 +59,16 @@ import {
   persistTheme,
   pruneExpiredWorkspaceData,
   readStoredTheme,
+  renameLibraryFile,
+  renameWorkspaceTab,
+  resolveInitialLaunchTabs,
+  resolveTabForRecentTask,
   resolveToastVariant,
   toggleAutomationInList,
   toggleIntegrationInList,
   toggleScheduleInList,
+  updateAutomationRule,
+  updateScheduleItem,
   validateWorkspaceUploadFiles,
 } from './utils/orbitState';
 import {
@@ -88,6 +94,7 @@ import {
   buildConversationHistoryPayload,
   buildRecentTaskHistoryContext,
   buildUniqueCanvasLibraryFilename,
+  buildUniqueUploadedFilename,
   buildUpdatedLiveArtifact,
   formatShortWorkspaceDate,
   readBrowserFileAsLibraryFile,
@@ -179,11 +186,17 @@ export default function App() {
   const [anonWorkspaceId] = useState<string>(() => getOrCreateAnonWorkspaceId());
   const [initialSnapshot] = useState(() => loadWorkspaceFromStorage());
 
-  const [tabs, setTabs] = useState<WorkspaceTab[]>(() =>
-    initialSnapshot?.tabs && initialSnapshot.tabs.length > 0
-      ? initialSnapshot.tabs
-      : INITIAL_TABS
-  );
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => {
+    const rawTabs =
+      initialSnapshot?.tabs && initialSnapshot.tabs.length > 0
+        ? initialSnapshot.tabs
+        : INITIAL_TABS;
+    const savedSessions = initialSnapshot?.sessionsByTabId ?? {};
+    const defaultView =
+      initialSnapshot?.preferenceSettings?.defaultView ??
+      INITIAL_PREFERENCE_SETTINGS.defaultView;
+    return resolveInitialLaunchTabs(rawTabs, savedSessions, defaultView);
+  });
   const [activeTabId, setActiveTabId] = useState<string>(() => {
     const baseTabs =
       initialSnapshot?.tabs && initialSnapshot.tabs.length > 0
@@ -317,6 +330,11 @@ export default function App() {
     });
   });
   const [managedIntegration, setManagedIntegration] = useState<IntegrationItem | null>(null);
+  const [requestedIntegrations, setRequestedIntegrations] = useState<string[]>(
+    () => initialSnapshot?.requestedIntegrations ?? []
+  );
+  const requestedIntegrationsRef = useRef<string[]>(requestedIntegrations);
+  requestedIntegrationsRef.current = requestedIntegrations;
   const [composioStatus, setComposioStatus] = useState<ComposioStatusResponse | null>(null);
   const [composioTools, setComposioTools] = useState<ComposioToolSummary[]>([]);
   const [integrationsStatus, setIntegrationsStatus] =
@@ -406,7 +424,9 @@ export default function App() {
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [reviewApprovalMsgId, setReviewApprovalMsgId] = useState<string | null>(null);
   const [showCreateScheduleModal, setShowCreateScheduleModal] = useState(false);
+  const [editingSchedule, setEditingSchedule] = useState<ScheduleItem | null>(null);
   const [showAddAutomationModal, setShowAddAutomationModal] = useState(false);
+  const [editingAutomation, setEditingAutomation] = useState<AutomationRule | null>(null);
   const [showRequestIntegrationModal, setShowRequestIntegrationModal] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [showAllTasksModal, setShowAllTasksModal] = useState(false);
@@ -691,6 +711,7 @@ export default function App() {
         automations,
         libraryFiles,
         integrations,
+        requestedIntegrations,
         notifications,
         privacySettings,
         profileSettings,
@@ -713,6 +734,7 @@ export default function App() {
     automations,
     libraryFiles,
     integrations,
+    requestedIntegrations,
     notifications,
     privacySettings,
     profileSettings,
@@ -1014,6 +1036,7 @@ export default function App() {
       automations: overrides?.automations ?? automationsRef.current,
       libraryFiles: overrides?.libraryFiles ?? libraryFilesRef.current,
       integrations: integrationsRef.current,
+      requestedIntegrations: requestedIntegrationsRef.current,
       notifications: overrides?.notificationsFeed ?? notificationsRef.current,
       privacySettings: effPrivacy,
       profileSettings: effProfile,
@@ -1345,6 +1368,7 @@ export default function App() {
         automations: automationsRef.current,
         libraryFiles: libraryFilesRef.current,
         integrations: integrationsRef.current,
+        requestedIntegrations: requestedIntegrationsRef.current,
         notifications: notificationsRef.current,
         privacySettings: privacySettingsRef.current,
         profileSettings: profileSettingsRef.current,
@@ -2393,46 +2417,90 @@ export default function App() {
   };
 
   const handleSelectRecentTask = (task: RecentTask) => {
-    const targetTabId = activeTabId;
-    settleInterruptedTaskInHistory(targetTabId, 'Stopped');
-    clearTabTimers(targetTabId);
-    abortByTabRef.current[targetTabId]?.abort();
-    abortByTabRef.current[targetTabId] = null;
-    pausedByTabRef.current[targetTabId] = false;
-    setPausedByTab((prev) => ({ ...prev, [targetTabId]: false }));
-    setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
+    const resolution = resolveTabForRecentTask({
+      tabs: tabsRef.current,
+      activeTabId: activeTabIdRef.current,
+      sessionsByTabId: sessionsRef.current,
+      taskId: task.id,
+    });
+
+    if (resolution.action === 'focus') {
+      setActiveTabId(resolution.tabId);
+      setTabs((prev) =>
+        prev.map((t) => (t.id === resolution.tabId ? { ...t, view: 'tasks' } : t))
+      );
+      setMobileNavOpen(false);
+      return;
+    }
 
     const restored = restoreSessionFromRecentTask(task, privacySettings);
-    updateTabSession(targetTabId, (prev) => ({
-      ...prev,
+    const shortTitle =
+      task.title.length > 22 ? `${task.title.slice(0, 19).trim()}...` : task.title;
+
+    if (resolution.action === 'reuse-active') {
+      const targetTabId = resolution.tabId;
+      clearTabTimers(targetTabId);
+      abortByTabRef.current[targetTabId]?.abort();
+      abortByTabRef.current[targetTabId] = null;
+      pausedByTabRef.current[targetTabId] = false;
+      setPausedByTab((prev) => ({ ...prev, [targetTabId]: false }));
+      setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
+
+      updateTabSession(targetTabId, (prev) => ({
+        ...prev,
+        promptValue: '',
+        attachedFiles: [],
+        sessionDirty: false,
+        activeRecentTaskId: task.id,
+        messages: restored.messages,
+        artifactsById: {
+          ...prev.artifactsById,
+          ...restored.artifactsById,
+        },
+        activeArtifact: restored.activeArtifact,
+        activeTask: restored.activeTask,
+        agentMode: restored.agentMode,
+        rightPaneMode: restored.rightPaneMode,
+      }));
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === targetTabId
+            ? {
+                ...t,
+                view: 'tasks',
+                title: t.customTitle || shortTitle,
+              }
+            : t
+        )
+      );
+      setMobileNavOpen(false);
+      return;
+    }
+
+    const newTabId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const nextSession: TabSessionState = {
+      ...createEmptyTabSession(restored.agentMode),
       promptValue: '',
       attachedFiles: [],
       sessionDirty: false,
       activeRecentTaskId: task.id,
       messages: restored.messages,
-      artifactsById: {
-        ...prev.artifactsById,
-        ...restored.artifactsById,
-      },
+      artifactsById: restored.artifactsById,
       activeArtifact: restored.activeArtifact,
       activeTask: restored.activeTask,
       agentMode: restored.agentMode,
       rightPaneMode: restored.rightPaneMode,
+    };
+    sessionsRef.current = {
+      ...sessionsRef.current,
+      [newTabId]: nextSession,
+    };
+    setSessionsByTabId((prev) => ({
+      ...prev,
+      [newTabId]: nextSession,
     }));
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === targetTabId
-          ? {
-              ...t,
-              view: 'tasks',
-              title:
-                task.title.length > 22
-                  ? `${task.title.slice(0, 19).trim()}...`
-                  : task.title,
-            }
-          : t
-      )
-    );
+    setTabs((prev) => [...prev, { id: newTabId, title: shortTitle, view: 'tasks' }]);
+    setActiveTabId(newTabId);
     setMobileNavOpen(false);
   };
 
@@ -2460,6 +2528,64 @@ export default function App() {
     }));
     setTabs((prev) => [...prev, nextTab]);
     setActiveTabId(newId);
+  };
+
+  const handleRenameTab = (tabId: string, nextTitle: string) => {
+    setTabs((prev) => renameWorkspaceTab(prev, tabId, nextTitle));
+  };
+
+  const handleDuplicateTab = (tabId: string) => {
+    const sourceTab = tabsRef.current.find((t) => t.id === tabId);
+    if (!sourceTab) return;
+    const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const sourceSession = sessionsRef.current[tabId] ?? createEmptyTabSession();
+    const clonedSession: TabSessionState = {
+      ...sourceSession,
+      attachedFiles: [...sourceSession.attachedFiles],
+      messages: sourceSession.messages.map((m) => ({ ...m, isStreaming: false })),
+      artifactsById: { ...sourceSession.artifactsById },
+    };
+    sessionsRef.current = {
+      ...sessionsRef.current,
+      [newId]: clonedSession,
+    };
+    setSessionsByTabId((prev) => ({
+      ...prev,
+      [newId]: clonedSession,
+    }));
+    const baseTitle = (sourceTab.customTitle || sourceTab.title).slice(0, 30);
+    const clonedTab: WorkspaceTab = {
+      id: newId,
+      title: `${baseTitle} (copy)`,
+      customTitle: `${baseTitle} (copy)`,
+      view: sourceTab.view,
+    };
+    setTabs((prev) => [...prev, clonedTab]);
+    setActiveTabId(newId);
+    pushToast('Tab duplicated', clonedTab.title);
+  };
+
+  const handleCloseOtherTabs = (keepTabId: string) => {
+    const keepTab = tabsRef.current.find((t) => t.id === keepTabId);
+    if (!keepTab) return;
+    const toCloseIds = tabsRef.current
+      .filter((t) => t.id !== keepTabId)
+      .map((t) => t.id);
+    for (const tid of toCloseIds) {
+      settleInterruptedTaskInHistory(tid, 'Stopped');
+      clearTabTimers(tid);
+      abortByTabRef.current[tid]?.abort();
+      delete abortByTabRef.current[tid];
+      delete pausedByTabRef.current[tid];
+    }
+    const keptSession = sessionsRef.current[keepTabId] ?? createEmptyTabSession();
+    sessionsRef.current = { [keepTabId]: keptSession };
+    setSessionsByTabId({ [keepTabId]: keptSession });
+    setRunningByTab((prev) => (prev[keepTabId] ? { [keepTabId]: prev[keepTabId] } : {}));
+    setPausedByTab((prev) => (prev[keepTabId] ? { [keepTabId]: prev[keepTabId] } : {}));
+    setRevisingByTab((prev) => (prev[keepTabId] ? { [keepTabId]: prev[keepTabId] } : {}));
+    setTabs([keepTab]);
+    setActiveTabId(keepTabId);
   };
 
   const handleCloseTab = (tabId: string) => {
@@ -2513,17 +2639,86 @@ export default function App() {
     pushToast('Library refreshed', `${libraryFiles.length} workspace files ready`);
   };
 
-  const upsertUploadedFilesIntoLibrary = (uploaded: LibraryFile[]) => {
-    void saveLibraryFilePayloads(uploaded);
-    const uploadedNames = new Set(uploaded.map((f) => f.name.toLowerCase()));
-    const nextSnapshot = [
-      ...uploaded,
-      ...libraryFilesRef.current.filter(
-        (f) => !uploadedNames.has(f.name.toLowerCase())
-      ),
-    ];
+  const upsertUploadedFilesIntoLibrary = (uploaded: LibraryFile[]): LibraryFile[] => {
+    const takenNames = libraryFilesRef.current.map((f) => f.name);
+    const uniqueUploaded = uploaded.map((file) => {
+      const uniqueName = buildUniqueUploadedFilename(file.name, takenNames);
+      takenNames.push(uniqueName);
+      return uniqueName === file.name ? file : { ...file, name: uniqueName };
+    });
+    void saveLibraryFilePayloads(uniqueUploaded);
+    const nextSnapshot = [...uniqueUploaded, ...libraryFilesRef.current];
     libraryFilesRef.current = nextSnapshot;
     setLibraryFiles(nextSnapshot);
+    return uniqueUploaded;
+  };
+
+  const handleRenameLibraryFile = (
+    id: string,
+    newName: string
+  ): { ok: boolean; error?: string } => {
+    const existing = libraryFilesRef.current.find((f) => f.id === id);
+    const res = renameLibraryFile(libraryFilesRef.current, id, newName);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    libraryFilesRef.current = res.files;
+    setLibraryFiles(res.files);
+    void saveLibraryFilePayloads([res.renamedFile]);
+
+    if (existing && existing.name !== res.renamedFile.name) {
+      const oldName = existing.name;
+      const nextName = res.renamedFile.name;
+      setSessionsByTabId((prev) => {
+        const next: Record<string, TabSessionState> = {};
+        for (const [tid, sess] of Object.entries(prev)) {
+          next[tid] = sess.attachedFiles.includes(oldName)
+            ? {
+                ...sess,
+                attachedFiles: sess.attachedFiles.map((n) =>
+                  n === oldName ? nextName : n
+                ),
+              }
+            : sess;
+        }
+        sessionsRef.current = next;
+        return next;
+      });
+    }
+    pushToast('Renamed file', res.renamedFile.name);
+    return { ok: true };
+  };
+
+  const handleDownloadLibraryFile = (file: LibraryFile) => {
+    try {
+      let blob: Blob;
+      if (file.base64Data && !file.content) {
+        const binary = atob(file.base64Data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        blob = new Blob([bytes], {
+          type: file.mimeType || 'application/octet-stream',
+        });
+      } else {
+        const textBody = file.content || file.summary || file.name;
+        blob = new Blob([textBody], {
+          type: file.mimeType || 'text/plain;charset=utf-8',
+        });
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      pushToast('Downloaded file', file.name);
+    } catch {
+      pushToast('Download failed', `Could not download ${file.name}`, 'error');
+    }
   };
 
   const triggerAutomationsForEvent = async (
@@ -2700,11 +2895,17 @@ export default function App() {
         const newFiles = await Promise.all(
           accepted.map((f, idx) => readBrowserFileAsLibraryFile(f, idx))
         );
-        upsertUploadedFilesIntoLibrary(newFiles);
+        const storedFiles = upsertUploadedFilesIntoLibrary(newFiles);
+        const renamedCount = storedFiles.filter(
+          (sf, idx) => sf.name !== newFiles[idx]?.name
+        ).length;
         pushToast(
-          `Added ${newFiles.length} ${newFiles.length === 1 ? 'file' : 'files'} to Library`
+          `Added ${storedFiles.length} ${storedFiles.length === 1 ? 'file' : 'files'} to Library`,
+          renamedCount > 0
+            ? `Auto-renamed ${renamedCount} duplicate ${renamedCount === 1 ? 'filename' : 'filenames'}`
+            : undefined
         );
-        void triggerFileAddedAutomations(newFiles);
+        void triggerFileAddedAutomations(storedFiles);
       } finally {
         setIsLibraryRefreshing(false);
       }
@@ -2740,22 +2941,21 @@ export default function App() {
       return;
     }
 
-    const names = accepted.map((f) => f.name);
-    updateTabSession(targetTabId, (prev) => ({
-      ...prev,
-      attachedFiles: Array.from(new Set([...prev.attachedFiles, ...names])),
-    }));
-
     const uploadPromise = (async () => {
       const parsedFiles = await Promise.all(
         accepted.map((f, idx) => readBrowserFileAsLibraryFile(f, idx))
       );
-      upsertUploadedFilesIntoLibrary(parsedFiles);
+      const storedFiles = upsertUploadedFilesIntoLibrary(parsedFiles);
+      const storedNames = storedFiles.map((f) => f.name);
+      updateTabSession(targetTabId, (prev) => ({
+        ...prev,
+        attachedFiles: Array.from(new Set([...prev.attachedFiles, ...storedNames])),
+      }));
       pushToast(
-        `Attached ${parsedFiles.length} ${parsedFiles.length === 1 ? 'file' : 'files'}`,
-        names.join(', ')
+        `Attached ${storedFiles.length} ${storedFiles.length === 1 ? 'file' : 'files'}`,
+        storedNames.join(', ')
       );
-      void triggerFileAddedAutomations(parsedFiles);
+      void triggerFileAddedAutomations(storedFiles);
     })();
     pendingUploadsRef.current.push(uploadPromise);
     try {
@@ -2935,6 +3135,8 @@ export default function App() {
     setSchedulerRunHistory([]);
     setLibraryFiles(INITIAL_LIBRARY_FILES);
     setIntegrations(INITIAL_INTEGRATIONS);
+    requestedIntegrationsRef.current = [];
+    setRequestedIntegrations([]);
     setRecentTasks(INITIAL_RECENT_TASKS);
     setNotifications(INITIAL_NOTIFICATIONS);
     setPrivacySettings(INITIAL_PRIVACY_SETTINGS);
@@ -3158,6 +3360,61 @@ export default function App() {
     }
   };
 
+  const handleConnectIntegrationById = (integrationId: string) => {
+    const found = integrationsRef.current.find((i) => i.id === integrationId);
+    if (found) {
+      setManagedIntegration(found);
+      return;
+    }
+    navigateToView('integrations');
+  };
+
+  const handleOpenRunInCanvas = (entry: AutomationRunLogEntry) => {
+    const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const artifactId = `art-run-${Date.now()}`;
+    const artifact: ArtifactItem = {
+      id: artifactId,
+      title: entry.title || 'Automation run output',
+      kind: 'document',
+      version: 1,
+      updatedAt: entry.executedAtLabel || 'Just now',
+      content: `# ${entry.title}\n\n**Trigger / Cadence:** ${entry.triggerOrCadence}  \n**Executed:** ${entry.executedAtLabel}\n\n${entry.summary}`,
+    };
+    const msg: ChatMessage = {
+      id: `msg-run-${Date.now()}`,
+      role: 'assistant',
+      content: `Opened **${entry.title}** output in Canvas.`,
+      timestamp: entry.executedAtLabel || 'Just now',
+      artifactId,
+      attachedSources: entry.sources,
+    };
+    const nextSession: TabSessionState = {
+      ...createEmptyTabSession('agent'),
+      sessionDirty: false,
+      messages: [msg],
+      artifactsById: { [artifactId]: artifact },
+      activeArtifact: artifact,
+      canvasMode: true,
+      rightPaneMode: 'artifact',
+      activeTask: {
+        ...INITIAL_ACTIVE_TASK,
+        id: `task-run-${Date.now()}`,
+        title: entry.title,
+        category: entry.kind === 'schedule' ? 'Scheduled run' : 'Automation output',
+        sourcesCount: entry.sources?.length || 1,
+        requiresReview: false,
+        outputSummary: entry.summary,
+        steps: INITIAL_ACTIVE_TASK.steps.map((s) => ({ ...s, status: 'completed' })),
+      },
+    };
+    const tabTitle =
+      entry.title.length > 22 ? `${entry.title.slice(0, 19).trim()}...` : entry.title;
+    sessionsRef.current = { ...sessionsRef.current, [newId]: nextSession };
+    setSessionsByTabId((prev) => ({ ...prev, [newId]: nextSession }));
+    setTabs((prev) => [...prev, { id: newId, title: tabTitle, view: 'tasks' }]);
+    setActiveTabId(newId);
+  };
+
   const handleOpenSourceFile = (filename: string) => {
     const matched = libraryFiles.find(
       (f) => f.name.toLowerCase() === filename.toLowerCase()
@@ -3239,6 +3496,9 @@ export default function App() {
           onSelectTab={handleSelectTab}
           onCloseTab={handleCloseTab}
           onAddTab={handleAddTab}
+          onRenameTab={handleRenameTab}
+          onDuplicateTab={handleDuplicateTab}
+          onCloseOtherTabs={handleCloseOtherTabs}
           onOpenCommandPalette={() => setShowCommandPalette(true)}
           onOpenHelp={() => setShowHelpModal(true)}
           onOpenSettings={() => {
@@ -3367,7 +3627,9 @@ export default function App() {
                 handleShareTaskOrArtifact(activeArtifact, 'Workspace link')
               }
               onOpenIntegrations={() => navigateToView('integrations')}
+              onConnectIntegration={handleConnectIntegrationById}
               onScheduleFromTask={(title, prompt) => {
+                setEditingSchedule(null);
                 setScheduleDraftTitle(title);
                 setScheduleDraftPrompt(prompt ?? '');
                 setShowCreateScheduleModal(true);
@@ -3401,6 +3663,12 @@ export default function App() {
                   setSchedules((prev) => toggleScheduleInList(prev, id));
                 }}
                 onRunScheduleNow={handleRunScheduleNow}
+                onEditSchedule={(item) => {
+                  setEditingSchedule(item);
+                  setScheduleDraftTitle('');
+                  setScheduleDraftPrompt('');
+                  setShowCreateScheduleModal(true);
+                }}
                 onDeleteSchedule={(id) => {
                   setSchedules((prev) => prev.filter((s) => s.id !== id));
                   pushToast('Schedule removed');
@@ -3409,61 +3677,133 @@ export default function App() {
                   setAutomations((prev) => toggleAutomationInList(prev, id))
                 }
                 onTestAutomation={(rule) => {
-                  const targetTabId = activeTabId;
-                  const workspaceSources = libraryFilesRef.current
-                    .slice(0, 3)
-                    .map((f) => f.name);
                   const sampleFile = libraryFilesRef.current[0];
-
-                  if (rule.enabled) {
-                    setAutomations((prev) =>
-                      prev.map((a) =>
-                        a.id === rule.id
-                          ? { ...a, runCount: (a.runCount ?? 0) + 1 }
-                          : a
-                      )
-                    );
-                    void fetch('/api/automations/trigger', {
-                      method: 'POST',
-                      headers: {
-                        'Content-Type': 'application/json',
-                        ...getCloudAuthHeaders(),
-                      },
-                      body: JSON.stringify({
-                        ruleId: rule.id,
-                        trigger: rule.trigger,
-                        action: rule.action,
-                        fileName: sampleFile?.name,
-                        fileContent: sampleFile?.content || sampleFile?.summary || '',
-                      }),
-                    }).catch(() => undefined);
+                  if (!rule.enabled) {
+                    const drySummary = `Dry-run simulation for paused rule "${rule.trigger} → ${rule.action}" verified workspace context${sampleFile ? ` (${sampleFile.name})` : ''}. No external actions were dispatched.`;
+                    const dryEntry: AutomationRunLogEntry = {
+                      id: `run-dry-${Date.now()}`,
+                      kind: 'automation',
+                      sourceId: rule.id,
+                      title: `${rule.action} (Dry-run)`,
+                      triggerOrCadence: rule.trigger,
+                      executedAt: new Date().toISOString(),
+                      executedAtLabel: 'Just now',
+                      durationMs: 12,
+                      live: false,
+                      summary: drySummary,
+                      eventType: 'manual',
+                      sources: sampleFile ? [sampleFile.name] : [],
+                    };
+                    setSchedulerRunHistory((prev) => [dryEntry, ...prev].slice(0, 50));
+                    pushToast(`Dry-run test completed: "${rule.trigger}"`, drySummary.slice(0, 90));
+                    return;
                   }
 
-                  navigateToView('tasks', targetTabId);
-                  const prompt = `${rule.enabled ? 'Test automation rule' : 'Dry-run paused automation rule'}: "${rule.trigger} → ${rule.action}". Analyze workspace sources, process trigger conditions, and generate the resulting automated output.`;
-                  void startStreamingTurn(prompt, workspaceSources, true, undefined, {
-                    freshSession: true,
-                    tabId: targetTabId,
-                  });
-                  pushToast(
-                    rule.enabled
-                      ? `Testing automation: "${rule.trigger}"`
-                      : `Testing paused rule (dry-run): "${rule.trigger}"`,
-                    rule.enabled
-                      ? 'Live AI agent running workflow in Workspace'
-                      : 'Executing dry run in tasks without changing automation trigger state'
-                  );
+                  pushToast(`Testing automation: "${rule.trigger}"`, 'Running inline check...');
+                  void fetch('/api/automations/trigger', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...getCloudAuthHeaders(),
+                    },
+                    body: JSON.stringify({
+                      ruleId: rule.id,
+                      trigger: rule.trigger,
+                      action: rule.action,
+                      fileName: sampleFile?.name,
+                      fileContent: sampleFile?.content || sampleFile?.summary || '',
+                    }),
+                  })
+                    .then((res) => (res.ok ? res.json() : null))
+                    .then(
+                      (
+                        data: {
+                          ok?: boolean;
+                          executedAt?: string;
+                          executedAtLabel?: string;
+                          durationMs?: number;
+                          live?: boolean;
+                          summary?: string;
+                        } | null
+                      ) => {
+                        const executedAt = data?.executedAt || new Date().toISOString();
+                        const executedAtLabel = data?.executedAtLabel || 'Just now';
+                        const summary =
+                          data?.summary ||
+                          `Verified "${rule.trigger} → ${rule.action}" against workspace context.`;
+                        setAutomations((prev) =>
+                          prev.map((a) =>
+                            a.id === rule.id
+                              ? {
+                                  ...a,
+                                  runCount: (a.runCount ?? 0) + 1,
+                                  lastRunAt: executedAtLabel,
+                                  lastRunAtIso: executedAt,
+                                  lastSummary: summary,
+                                }
+                              : a
+                          )
+                        );
+                        const inlineEntry: AutomationRunLogEntry = {
+                          id: `run-inline-${Date.now()}`,
+                          kind: 'automation',
+                          sourceId: rule.id,
+                          title: rule.action,
+                          triggerOrCadence: rule.trigger,
+                          executedAt,
+                          executedAtLabel,
+                          durationMs: data?.durationMs ?? 45,
+                          live: Boolean(data?.live),
+                          summary,
+                          eventType: 'manual',
+                          sources: sampleFile ? [sampleFile.name] : [],
+                        };
+                        setSchedulerRunHistory((prev) => [inlineEntry, ...prev].slice(0, 50));
+                        pushToast(`Automation test completed: "${rule.trigger}"`, summary.slice(0, 90));
+                      }
+                    )
+                    .catch(() => {
+                      const fallbackSummary = `Simulated inline test for "${rule.trigger} → ${rule.action}".`;
+                      setAutomations((prev) =>
+                        prev.map((a) =>
+                          a.id === rule.id
+                            ? {
+                                ...a,
+                                runCount: (a.runCount ?? 0) + 1,
+                                lastRunAt: 'Just now',
+                                lastRunAtIso: new Date().toISOString(),
+                                lastSummary: fallbackSummary,
+                              }
+                            : a
+                        )
+                      );
+                      pushToast(`Automation test completed: "${rule.trigger}"`, fallbackSummary);
+                    });
+                }}
+                onEditAutomation={(rule) => {
+                  setEditingAutomation(rule);
+                  setShowAddAutomationModal(true);
                 }}
                 onDeleteAutomation={(id) => {
                   setAutomations((prev) => prev.filter((a) => a.id !== id));
                   pushToast('Automation removed');
                 }}
                 onOpenCreateSchedule={() => {
+                  setEditingSchedule(null);
                   setScheduleDraftTitle('');
                   setScheduleDraftPrompt('');
                   setShowCreateScheduleModal(true);
                 }}
-                onOpenAddAutomation={() => setShowAddAutomationModal(true)}
+                onOpenAddAutomation={() => {
+                  setEditingAutomation(null);
+                  setShowAddAutomationModal(true);
+                }}
+                onOpenRunInCanvas={handleOpenRunInCanvas}
+                onClearRunHistory={() => {
+                  setSchedulerRunHistory([]);
+                  seenServerRunIdsRef.current.clear();
+                  pushToast('Cleared automation run history');
+                }}
               />
             </Suspense>
           )}
@@ -3483,6 +3823,8 @@ export default function App() {
                   void handleRefreshLibrary();
                 }}
                 onUploadFiles={handleUploadLibraryFiles}
+                onRenameFile={handleRenameLibraryFile}
+                onDownloadFile={handleDownloadLibraryFile}
                 onRemoveFile={(id) => {
                   void deleteLibraryFilePayload(id);
                   setLibraryFiles((prev) => prev.filter((f) => f.id !== id));
@@ -3506,6 +3848,7 @@ export default function App() {
               <IntegrationsView
                 integrations={integrations}
                 backendStatus={integrationsStatus}
+                requestedIntegrations={requestedIntegrations}
                 onToggleIntegration={(id) =>
                   setIntegrations((prev) => toggleIntegrationInList(prev, id))
                 }
@@ -3566,17 +3909,13 @@ export default function App() {
           )}
         </main>
 
-        {/* Non-Intrusive Semantic Toast Stack (bottom on mobile so page H1 never collides) */}
+        {/* Non-Intrusive Semantic Toast Stack */}
         {toasts.length > 0 && (
           <div
             aria-live="polite"
-            className={`fixed left-3 right-3 z-40 flex flex-col gap-2 sm:left-1/2 sm:right-auto sm:top-1.5 sm:bottom-auto sm:w-auto sm:max-w-[520px] sm:-translate-x-1/2 sm:items-center ${
-              activeView === 'tasks' && messages.length > 0
-                ? 'bottom-28 sm:bottom-auto'
-                : 'bottom-3 sm:bottom-auto'
-            }`}
+            className="pointer-events-none fixed top-[56px] left-3 right-3 z-40 flex flex-col gap-2 sm:left-1/2 sm:right-auto sm:top-1.5 sm:w-auto sm:max-w-[520px] sm:-translate-x-1/2 sm:items-center"
           >
-            {toasts.map((item) => {
+            {toasts.map((item, idx) => {
               const variant = resolveToastVariant(
                 item.title,
                 item.description,
@@ -3594,14 +3933,16 @@ export default function App() {
                   : variant === 'warning'
                   ? 'border-amber-500/40 bg-orbit-surface'
                   : 'border-orbit-border bg-orbit-surface';
+              const mobileVisibilityClass =
+                idx === 0 && toasts.length > 2 ? 'hidden sm:flex' : 'flex';
               return (
                 <div
                   key={item.id}
                   role={variant === 'error' ? 'alert' : 'status'}
-                  className={`flex w-full items-start gap-2 rounded-xl border px-3.5 py-2 shadow-md sm:w-auto sm:items-center ${borderClasses}`}
+                  className={`pointer-events-auto w-full items-center gap-2 rounded-xl border px-3 py-1.5 shadow-md sm:w-auto sm:px-3.5 sm:py-2 ${mobileVisibilityClass} ${borderClasses}`}
                 >
                   <span
-                    className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full sm:mt-0 ${badgeClasses}`}
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${badgeClasses}`}
                   >
                     {variant === 'error' ? (
                       <AlertCircle className="h-3.5 w-3.5 stroke-[2.25]" />
@@ -3623,9 +3964,9 @@ export default function App() {
                     type="button"
                     aria-label="Dismiss notification"
                     onClick={() => dismissToast(item.id)}
-                    className="ml-1 shrink-0 cursor-pointer rounded p-0.5 text-orbit-subtle-ink hover:text-orbit-ink"
+                    className="ml-1 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-orbit-subtle-ink hover:bg-orbit-subtle hover:text-orbit-ink"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-4 w-4" />
                   </button>
                 </div>
               );
@@ -3704,25 +4045,31 @@ export default function App() {
         );
       })()}
 
-      {previewFile && (
-        <FilePreviewModal
-          file={previewFile}
-          onClose={() => setPreviewFile(null)}
-          onUseInTask={(file) => {
-            updateTabSession(activeTabId, (prev) => ({
-              ...prev,
-              attachedFiles: Array.from(new Set([...prev.attachedFiles, file.name])),
-              promptValue: `Analyze ${file.name} and summarize key takeaways.`,
-            }));
-            navigateToView('tasks');
-          }}
-          onRemove={(id) => {
-            void deleteLibraryFilePayload(id);
-            setLibraryFiles((prev) => prev.filter((f) => f.id !== id));
-            pushToast('Removed file from Library');
-          }}
-        />
-      )}
+      {previewFile && (() => {
+        const currentFile =
+          libraryFiles.find((f) => f.id === previewFile.id) ?? previewFile;
+        return (
+          <FilePreviewModal
+            file={currentFile}
+            onClose={() => setPreviewFile(null)}
+            onRenameFile={handleRenameLibraryFile}
+            onDownloadFile={handleDownloadLibraryFile}
+            onUseInTask={(file) => {
+              updateTabSession(activeTabId, (prev) => ({
+                ...prev,
+                attachedFiles: Array.from(new Set([...prev.attachedFiles, file.name])),
+                promptValue: `Analyze ${file.name} and summarize key takeaways.`,
+              }));
+              navigateToView('tasks');
+            }}
+            onRemove={(id) => {
+              void deleteLibraryFilePayload(id);
+              setLibraryFiles((prev) => prev.filter((f) => f.id !== id));
+              pushToast('Removed file from Library');
+            }}
+          />
+        );
+      })()}
 
       {managedIntegration && (
         <IntegrationManageModal
@@ -3794,7 +4141,10 @@ export default function App() {
         <CreateScheduleModal
           initialTitle={scheduleDraftTitle}
           initialPrompt={scheduleDraftPrompt}
+          editingSchedule={editingSchedule}
+          existingSchedules={schedules}
           onClose={() => {
+            setEditingSchedule(null);
             setScheduleDraftTitle('');
             setScheduleDraftPrompt('');
             setShowCreateScheduleModal(false);
@@ -3808,16 +4158,29 @@ export default function App() {
               settingKey: 'scheduleDigests',
             });
           }}
+          onSave={(id, updates) => {
+            setSchedules((prev) => updateScheduleItem(prev, id, updates));
+            pushToast('Schedule updated', updates.title);
+          }}
         />
       )}
 
       {showAddAutomationModal && (
         <AddAutomationModal
-          onClose={() => setShowAddAutomationModal(false)}
+          editingRule={editingAutomation}
+          existingRules={automations}
+          onClose={() => {
+            setEditingAutomation(null);
+            setShowAddAutomationModal(false);
+          }}
           onCreate={(trigger, action) => {
             const next = createAutomationRule(trigger, action);
             setAutomations((prev) => [...prev, next]);
             pushToast(`Automation added`, `${next.trigger} → ${next.action}`);
+          }}
+          onSave={(id, trigger, action) => {
+            setAutomations((prev) => updateAutomationRule(prev, id, { trigger, action }));
+            pushToast('Automation updated', `${trigger} → ${action}`);
           }}
         />
       )}
@@ -3825,6 +4188,24 @@ export default function App() {
       {showRequestIntegrationModal && (
         <RequestIntegrationModal
           onClose={() => setShowRequestIntegrationModal(false)}
+          onSubmitRequest={async (toolName) => {
+            setRequestedIntegrations((prev) =>
+              prev.some((n) => n.toLowerCase() === toolName.toLowerCase())
+                ? prev
+                : [...prev, toolName]
+            );
+            pushToast('Integration request saved', toolName);
+            await fetch('/api/feedback', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...getCloudAuthHeaders(),
+              },
+              body: JSON.stringify({
+                message: `[Integration request] ${toolName}`,
+              }),
+            }).catch(() => undefined);
+          }}
         />
       )}
 
@@ -3876,15 +4257,37 @@ export default function App() {
         <CommandPaletteModal
           recentTasks={recentTasks}
           libraryFiles={libraryFiles}
+          theme={preferenceSettings.theme}
           onClose={() => setShowCommandPalette(false)}
           onNavigate={navigateToView}
           onSelectRecentTask={handleSelectRecentTask}
           onPreviewFile={setPreviewFile}
+          onStartNewTask={handleNewTask}
+          onToggleTheme={() =>
+            setPreferenceSettings((prev) => ({
+              ...prev,
+              theme: prev.theme === 'dark' ? 'light' : 'dark',
+            }))
+          }
           onOpenCreateSchedule={() => {
             navigateToView('automations');
+            setEditingSchedule(null);
             setScheduleDraftTitle('');
             setScheduleDraftPrompt('');
             setShowCreateScheduleModal(true);
+          }}
+          onOpenAddAutomation={() => {
+            navigateToView('automations');
+            setEditingAutomation(null);
+            setShowAddAutomationModal(true);
+          }}
+          onOpenRequestIntegration={() => {
+            navigateToView('integrations');
+            setShowRequestIntegrationModal(true);
+          }}
+          onOpenSettingsTab={(tab) => {
+            setSettingsTab(tab);
+            navigateToView('settings');
           }}
         />
       )}

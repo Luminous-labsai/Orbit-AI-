@@ -2,10 +2,12 @@ import React, { useRef, useState } from 'react';
 import {
   ChevronDown,
   CloudUpload,
+  Download,
   LayoutGrid,
   List,
   ListFilter,
   MoreHorizontal,
+  Pencil,
   RefreshCw,
   Search,
   Trash2,
@@ -25,6 +27,8 @@ interface LibraryViewProps {
   onRefreshLibrary?: () => void;
   onUploadFiles: (files: FileList) => void;
   onRemoveFile: (id: string) => void;
+  onRenameFile?: (id: string, newName: string) => { ok: boolean; error?: string } | void;
+  onDownloadFile?: (file: LibraryFile) => void;
   onUseFileInTask: (file: LibraryFile) => void;
   onPreviewFile: (file: LibraryFile) => void;
 }
@@ -37,6 +41,8 @@ export function LibraryView({
   onRefreshLibrary,
   onUploadFiles,
   onRemoveFile,
+  onRenameFile,
+  onDownloadFile,
   onUseFileInTask,
   onPreviewFile,
 }: LibraryViewProps) {
@@ -57,7 +63,32 @@ export function LibraryView({
   const [isDragging, setIsDragging] = useState(false);
   const [blockedDragActive, setBlockedDragActive] = useState(false);
   const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const startRename = (file: LibraryFile) => {
+    setOpenCardMenuId(null);
+    setRenamingId(file.id);
+    setRenameValue(file.name);
+    setRenameError(null);
+  };
+
+  const commitRename = (id: string) => {
+    const trimmed = renameValue.trim();
+    if (!trimmed) {
+      setRenameError('File name cannot be empty.');
+      return;
+    }
+    const res = onRenameFile?.(id, trimmed);
+    if (res && !res.ok) {
+      setRenameError(res.error || 'Could not rename file.');
+      return;
+    }
+    setRenamingId(null);
+    setRenameError(null);
+  };
 
   React.useEffect(() => {
     if (!openCardMenuId && !filterDropdownOpen) return;
@@ -185,7 +216,7 @@ export function LibraryView({
                 aria-label="Grid view"
                 aria-pressed={viewMode === 'grid'}
                 onClick={() => setViewMode('grid')}
-                className={`cursor-pointer rounded-lg p-1.5 transition-colors ${
+                className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors sm:h-7 sm:w-7 ${
                   viewMode === 'grid'
                     ? 'bg-orbit-lavender text-orbit-lavender-text'
                     : 'text-orbit-muted-2 hover:text-orbit-ink'
@@ -198,7 +229,7 @@ export function LibraryView({
                 aria-label="List view"
                 aria-pressed={viewMode === 'list'}
                 onClick={() => setViewMode('list')}
-                className={`cursor-pointer rounded-lg p-1.5 transition-colors ${
+                className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors sm:h-7 sm:w-7 ${
                   viewMode === 'list'
                     ? 'bg-orbit-lavender text-orbit-lavender-text'
                     : 'text-orbit-muted-2 hover:text-orbit-ink'
@@ -290,22 +321,73 @@ export function LibraryView({
                   className="group relative flex flex-col justify-between rounded-2xl border border-orbit-border bg-orbit-surface p-4 shadow-2xs transition-all hover:-translate-y-0.5 hover:border-orbit-border-strong hover:shadow-md"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      aria-label={`${file.name} (${file.typeLabel})`}
-                      onClick={() => onPreviewFile(file)}
-                      className="flex min-w-0 cursor-pointer items-start gap-3 text-left focus-visible:outline-none"
-                    >
-                      <LibraryFileBadge extension={file.extension} />
-                      <div className="min-w-0">
-                        <span className="block break-words text-[13.5px] leading-snug font-semibold text-orbit-ink group-hover:text-orbit-teal">
-                          {file.name}
-                        </span>
-                        <p className="mt-0.5 text-[12px] text-orbit-muted">
-                          {file.typeLabel}
-                        </p>
-                      </div>
-                    </button>
+                    {renamingId === file.id ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitRename(file.id);
+                        }}
+                        className="min-w-0 flex-1 space-y-1.5"
+                      >
+                        <input
+                          autoFocus
+                          type="text"
+                          aria-label={`New name for ${file.name}`}
+                          value={renameValue}
+                          onChange={(e) => {
+                            setRenameValue(e.target.value);
+                            if (renameError) setRenameError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setRenamingId(null);
+                              setRenameError(null);
+                            }
+                          }}
+                          className="w-full rounded-lg border border-orbit-teal bg-orbit-surface px-2.5 py-1 text-[13px] font-medium text-orbit-ink focus:outline-none"
+                        />
+                        {renameError && (
+                          <p className="text-[11px] font-medium text-orbit-danger">
+                            {renameError}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="submit"
+                            className="cursor-pointer rounded-md bg-orbit-cta px-2.5 py-1 text-[11px] font-medium text-orbit-cta-text"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingId(null);
+                              setRenameError(null);
+                            }}
+                            className="cursor-pointer rounded-md border border-orbit-border px-2 py-1 text-[11px] text-orbit-muted hover:text-orbit-ink"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`${file.name} (${file.typeLabel})`}
+                        onClick={() => onPreviewFile(file)}
+                        className="flex min-w-0 cursor-pointer items-start gap-3 text-left focus-visible:outline-none"
+                      >
+                        <LibraryFileBadge extension={file.extension} />
+                        <div className="min-w-0">
+                          <span className="block break-words text-[13.5px] leading-snug font-semibold text-orbit-ink group-hover:text-orbit-teal">
+                            {file.name}
+                          </span>
+                          <p className="mt-0.5 text-[12px] text-orbit-muted">
+                            {file.typeLabel}
+                          </p>
+                        </div>
+                      </button>
+                    )}
 
                     <div className="relative shrink-0" data-library-menu="true">
                       <button
@@ -316,13 +398,13 @@ export function LibraryView({
                             prev === file.id ? null : file.id
                           )
                         }
-                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink sm:h-6 sm:w-6"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
 
                       {openCardMenuId === file.id && (
-                        <div className="absolute right-0 z-10 mt-1 w-40 rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl">
+                        <div className="absolute right-0 z-10 mt-1 w-44 rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl">
                           <button
                             type="button"
                             onClick={() => {
@@ -343,6 +425,29 @@ export function LibraryView({
                           >
                             Use in new task
                           </button>
+                          {onRenameFile && (
+                            <button
+                              type="button"
+                              onClick={() => startRename(file)}
+                              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Rename file</span>
+                            </button>
+                          )}
+                          {onDownloadFile && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDownloadFile(file);
+                                setOpenCardMenuId(null);
+                              }}
+                              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>Download file</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -377,22 +482,71 @@ export function LibraryView({
                   key={file.id}
                   className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 hover:bg-orbit-surface-soft sm:flex-nowrap sm:gap-4 sm:px-5"
                 >
-                  <button
-                    type="button"
-                    aria-label={`${file.name} (${file.typeLabel})`}
-                    onClick={() => onPreviewFile(file)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
-                  >
-                    <LibraryFileBadge extension={file.extension} />
-                    <div className="min-w-0">
-                      <div className="truncate text-[14px] font-semibold text-orbit-ink">
-                        {file.name}
+                  {renamingId === file.id ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        commitRename(file.id);
+                      }}
+                      className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                    >
+                      <input
+                        autoFocus
+                        type="text"
+                        aria-label={`New name for ${file.name}`}
+                        value={renameValue}
+                        onChange={(e) => {
+                          setRenameValue(e.target.value);
+                          if (renameError) setRenameError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setRenamingId(null);
+                            setRenameError(null);
+                          }
+                        }}
+                        className="min-w-[180px] flex-1 rounded-lg border border-orbit-teal bg-orbit-surface px-2.5 py-1 text-[13px] font-medium text-orbit-ink focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="cursor-pointer rounded-md bg-orbit-cta px-2.5 py-1 text-[11.5px] font-medium text-orbit-cta-text"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingId(null);
+                          setRenameError(null);
+                        }}
+                        className="cursor-pointer rounded-md border border-orbit-border px-2 py-1 text-[11.5px] text-orbit-muted hover:text-orbit-ink"
+                      >
+                        Cancel
+                      </button>
+                      {renameError && (
+                        <p className="w-full text-[11px] font-medium text-orbit-danger">
+                          {renameError}
+                        </p>
+                      )}
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`${file.name} (${file.typeLabel})`}
+                      onClick={() => onPreviewFile(file)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                    >
+                      <LibraryFileBadge extension={file.extension} />
+                      <div className="min-w-0">
+                        <div className="truncate text-[14px] font-semibold text-orbit-ink">
+                          {file.name}
+                        </div>
+                        <div className="text-[12px] text-orbit-muted">
+                          {file.typeLabel} · {file.sizeLabel}
+                        </div>
                       </div>
-                      <div className="text-[12px] text-orbit-muted">
-                        {file.typeLabel} · {file.sizeLabel}
-                      </div>
-                    </div>
-                  </button>
+                    </button>
+                  )}
 
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="hidden text-[12px] text-orbit-muted tabular-nums sm:inline">
@@ -401,7 +555,7 @@ export function LibraryView({
                     <button
                       type="button"
                       onClick={() => onUseFileInTask(file)}
-                      className="cursor-pointer rounded-lg border border-orbit-border bg-orbit-surface px-3 py-1.5 text-[12px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                      className="min-h-[36px] cursor-pointer rounded-lg border border-orbit-border bg-orbit-surface px-3 py-1.5 text-[12px] font-medium text-orbit-ink hover:bg-orbit-subtle sm:min-h-0"
                     >
                       Use in task
                     </button>
@@ -414,7 +568,7 @@ export function LibraryView({
                             prev === file.id ? null : file.id
                           )
                         }
-                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink sm:h-7 sm:w-7"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
@@ -441,6 +595,29 @@ export function LibraryView({
                           >
                             Use in new task
                           </button>
+                          {onRenameFile && (
+                            <button
+                              type="button"
+                              onClick={() => startRename(file)}
+                              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Rename file</span>
+                            </button>
+                          )}
+                          {onDownloadFile && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDownloadFile(file);
+                                setOpenCardMenuId(null);
+                              }}
+                              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>Download file</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {

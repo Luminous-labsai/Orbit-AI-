@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { parseMarkdownBlocks } from '../utils/agentEngine';
 
@@ -187,6 +187,54 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
+export function ScrollableTableWrapper({ children }: { children: React.ReactNode }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      setCanScrollRight(
+        el.scrollWidth > el.clientWidth + 2 &&
+          el.scrollLeft < el.scrollWidth - el.clientWidth - 2
+      );
+    };
+
+    measure();
+    el.addEventListener('scroll', measure, { passive: true });
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure);
+      observer.observe(el);
+    }
+    window.addEventListener('resize', measure);
+
+    return () => {
+      el.removeEventListener('scroll', measure);
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
+  return (
+    <div className="relative my-2 rounded-xl border border-orbit-border bg-orbit-surface">
+      {canScrollRight && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2 top-2 z-10 rounded-full border border-orbit-border bg-orbit-surface/95 px-2 py-0.5 text-[10.5px] font-medium text-orbit-muted shadow-xs backdrop-blur-xs"
+        >
+          Scroll →
+        </div>
+      )}
+      <div ref={scrollRef} className="overflow-x-auto rounded-xl">
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function MarkdownRenderer({
   content,
   citations = [],
@@ -245,17 +293,14 @@ export function MarkdownRenderer({
 
         if (block.type === 'table' && block.headers && block.rows) {
           return (
-            <div
-              key={index}
-              className="my-2 overflow-x-auto rounded-xl border border-orbit-border bg-orbit-surface"
-            >
-              <table className="w-full border-collapse text-left text-[13px]">
+            <ScrollableTableWrapper key={index}>
+              <table className="w-full border-collapse text-left text-[12.5px] sm:text-[13px]">
                 <thead className="bg-orbit-surface-soft text-orbit-ink-secondary">
                   <tr>
                     {block.headers.map((h, i) => (
                       <th
                         key={i}
-                        className="border-b border-orbit-border-soft px-3.5 py-2.5 font-semibold"
+                        className="border-b border-orbit-border-soft px-2.5 py-2 font-semibold sm:px-3.5 sm:py-2.5"
                       >
                         {renderInlineMarkdown(h, citations, onClickCitation)}
                       </th>
@@ -266,7 +311,10 @@ export function MarkdownRenderer({
                   {block.rows.map((row, rIdx) => (
                     <tr key={rIdx} className="hover:bg-orbit-surface-soft/60">
                       {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="px-3.5 py-2.5 text-orbit-ink-body">
+                        <td
+                          key={cIdx}
+                          className="px-2.5 py-2 text-orbit-ink-body sm:px-3.5 sm:py-2.5"
+                        >
                           {renderInlineMarkdown(cell, citations, onClickCitation)}
                         </td>
                       ))}
@@ -274,7 +322,7 @@ export function MarkdownRenderer({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollableTableWrapper>
           );
         }
 

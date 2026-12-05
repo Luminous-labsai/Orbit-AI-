@@ -123,6 +123,7 @@ export interface ContextMention {
 export interface WorkspaceTab {
   id: string;
   title: string;
+  customTitle?: string;
   view: OrbitView;
 }
 
