@@ -72,6 +72,45 @@ export function isManualCadence(cadence: string): boolean {
   return /\b(manual|on\s*demand|paused)\b/i.test(cadence.trim());
 }
 
+export function validateScheduleCadence(cadence: string): {
+  valid: boolean;
+  reason?: string;
+} {
+  const clean = cadence.trim();
+  if (!clean) {
+    return {
+      valid: false,
+      reason: 'Enter a cadence such as "Every Monday, 9:00 AM" or "Manual / On demand".',
+    };
+  }
+
+  if (isManualCadence(clean)) {
+    return { valid: true };
+  }
+
+  const lower = clean.toLowerCase();
+  const hasInterval =
+    /\bevery\s+\d+\s*sec(?:ond)?s?\b/i.test(lower) ||
+    /\bevery\s+(?:\d+\s*)?min(?:ute)?s?\b/i.test(lower) ||
+    /\bhourly\b|\bevery\s+(?:\d+\s*)?hours?\b/i.test(lower);
+  const hasRecurrence =
+    /\b(first\s+day\s+of\s+month|monthly|1st\s+of\s+(?:the\s+)?month)\b/i.test(lower) ||
+    /\bweekdays?\b/i.test(lower) ||
+    /\b(daily|every\s+day|morning|afternoon|evening)\b/i.test(lower) ||
+    Object.keys(WEEKDAYS).some((token) => new RegExp(`\\b${token}\\b`, 'i').test(lower));
+  const hasExplicitTime = parseScheduleTime(clean) !== null;
+
+  if (hasInterval || hasRecurrence || hasExplicitTime) {
+    return { valid: true };
+  }
+
+  return {
+    valid: false,
+    reason:
+      'Unrecognized cadence. Try "Weekdays, 9:00 AM", "Every Monday, 9:00 AM", "Every 15 minutes", "Monthly", or "Manual / On demand".',
+  };
+}
+
 export function computeNextRunAt(
   cadence: string,
   fromDate: Date = new Date()

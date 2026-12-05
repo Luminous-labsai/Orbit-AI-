@@ -142,6 +142,7 @@ export async function readBrowserFileAsLibraryFile(
     typeLabel: formatFileTypeLabel(extension),
     extension,
     addedDate: formatShortWorkspaceDate(),
+    addedAtIso: new Date().toISOString(),
     location: 'In workspace',
     sizeLabel: formatFileSizeLabel(file.size),
     mimeType,
@@ -655,7 +656,7 @@ export function upsertRecentTaskFromSession(
     activeArtifact: ArtifactItem | null;
     activeTask: ActiveWorkspaceTask;
     mode: AgentMode;
-    status: 'Completed' | 'In progress' | 'Draft';
+    status: RecentTask['status'];
     fallbackTask?: RecentTask;
   }
 ): { recentTasks: RecentTask[]; activeRecentTaskId: string } {
@@ -951,3 +952,25 @@ export function extractPreviewableMarkup(markdown: string): { kind: 'html' | 'sv
   return null;
 }
 
+export function buildUniqueCanvasLibraryFilename(
+  title: string,
+  existingFiles: Pick<LibraryFile, 'name'>[]
+): string {
+  const sanitized = (title || 'Orbit Canvas Artifact')
+    .replace(/[\\/:*?"<>|]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = sanitized || 'Orbit Canvas Artifact';
+  const existingNames = new Set(existingFiles.map((f) => f.name.trim().toLowerCase()));
+
+  const primary = `${base} (Canvas).md`;
+  if (!existingNames.has(primary.toLowerCase())) {
+    return primary;
+  }
+
+  let suffix = 2;
+  while (existingNames.has(`${base} (Canvas ${suffix}).md`.toLowerCase())) {
+    suffix += 1;
+  }
+  return `${base} (Canvas ${suffix}).md`;
+}

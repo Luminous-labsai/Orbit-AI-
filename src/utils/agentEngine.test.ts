@@ -75,6 +75,15 @@ test('buildContextMentions filters files, connected integrations, and recent tas
     'pdf'
   );
   assert.equal(pdfOnly.length, 2);
+
+  const excludedSelf = buildContextMentions(
+    INITIAL_LIBRARY_FILES,
+    INITIAL_INTEGRATIONS,
+    INITIAL_RECENT_TASKS,
+    '',
+    INITIAL_RECENT_TASKS[0].id
+  );
+  assert.ok(!excludedSelf.some((m) => m.id === `mention-task-${INITIAL_RECENT_TASKS[0].id}`));
 });
 
 test('planAgentTurn generates slides, comparison tables, code, and inline approvals when Canvas is enabled', () => {

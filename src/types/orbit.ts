@@ -146,7 +146,7 @@ export interface RecentTask {
   prompt: string;
   updatedAt: string;
   createdAtIso?: string;
-  status: 'Completed' | 'In progress' | 'Draft';
+  status: 'Completed' | 'In progress' | 'Draft' | 'Stopped';
   mode?: AgentMode;
   outputSummary?: string;
   outputHighlights?: string[];
@@ -258,6 +258,7 @@ export interface LibraryFile {
   typeLabel: string;
   extension: 'PDF' | 'DOCX' | 'XLSX' | 'Other';
   addedDate: string;
+  addedAtIso?: string;
   location: string;
   sizeLabel: string;
   summary?: string;
@@ -314,10 +315,13 @@ export interface NotificationSettings {
   integrationAlerts: boolean;
 }
 
+export type ToastVariant = 'success' | 'error' | 'warning';
+
 export interface ToastItem {
   id: string;
   title: string;
   description?: string;
+  variant?: ToastVariant;
 }
 
 export interface WorkspaceNotification {

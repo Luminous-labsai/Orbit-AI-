@@ -4,7 +4,7 @@
  */
 
 import React, { Suspense, useEffect, useRef, useState } from 'react';
-import { Check, MessageSquare, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Check, MessageSquare, X } from 'lucide-react';
 import {
   INITIAL_ACTIVE_TASK,
   INITIAL_AUTOMATIONS,
@@ -41,6 +41,7 @@ import {
   SwarmSubAgent,
   TabSessionState,
   ToastItem,
+  ToastVariant,
   ToolCallItem,
   WorkspaceNotification,
   WorkspaceTab,
@@ -51,14 +52,18 @@ import {
   createAutomationRule,
   createEmptyTabSession,
   createScheduleItem,
+  finalizeInterruptedSessionMessages,
+  findTabIdsWithActiveTask,
   getViewLabel,
   openOrAddWorkspaceTab,
   persistTheme,
   pruneExpiredWorkspaceData,
   readStoredTheme,
+  resolveToastVariant,
   toggleAutomationInList,
   toggleIntegrationInList,
   toggleScheduleInList,
+  validateWorkspaceUploadFiles,
 } from './utils/orbitState';
 import {
   isMeetingEndedPrompt,
@@ -82,6 +87,7 @@ import {
   buildActiveArtifactContext,
   buildConversationHistoryPayload,
   buildRecentTaskHistoryContext,
+  buildUniqueCanvasLibraryFilename,
   buildUpdatedLiveArtifact,
   formatShortWorkspaceDate,
   readBrowserFileAsLibraryFile,
@@ -146,6 +152,7 @@ import {
   IntegrationManageModal,
   type IntegrationsBackendStatus,
   RequestIntegrationModal,
+  ResetWorkspaceModal,
   ReviewModal,
 } from './components/Modals';
 
@@ -213,6 +220,8 @@ export default function App() {
     return { [baseTabs[0].id]: createEmptyTabSession() };
   });
   const [runningByTab, setRunningByTab] = useState<Record<string, boolean>>({});
+  const runningByTabRef = useRef(runningByTab);
+  runningByTabRef.current = runningByTab;
   const [pausedByTab, setPausedByTab] = useState<Record<string, boolean>>({});
   const [revisingByTab, setRevisingByTab] = useState<Record<string, boolean>>({});
 
@@ -325,11 +334,15 @@ export default function App() {
   const [supabaseSyncing, setSupabaseSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const hasLoadedCloudWorkspaceRef = useRef(false);
+  const cloudJustLoadedRef = useRef(false);
+  const lastCloudSyncHashRef = useRef<string | null>(null);
+  const lastScheduleSyncHashRef = useRef<string | null>(null);
+  const supabaseInitPromiseRef = useRef<Promise<void> | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const localSaveTimerRef = useRef<number | null>(null);
 
   // Settings state
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('privacy');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
   const [privacySettings, setPrivacySettings] = useState<PrivacySettings>(() => ({
     ...INITIAL_PRIVACY_SETTINGS,
     ...(initialSnapshot?.privacySettings ?? {}),
@@ -347,6 +360,22 @@ export default function App() {
     ...INITIAL_NOTIFICATION_SETTINGS,
     ...(initialSnapshot?.notificationSettings ?? {}),
   }));
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const integrationsRef = useRef(integrations);
+  integrationsRef.current = integrations;
+  const schedulerRunHistoryRef = useRef(schedulerRunHistory);
+  schedulerRunHistoryRef.current = schedulerRunHistory;
+  const supabaseStatusRef = useRef(supabaseStatus);
+  supabaseStatusRef.current = supabaseStatus;
+  const privacySettingsRef = useRef<PrivacySettings>(privacySettings);
+  privacySettingsRef.current = privacySettings;
+  const profileSettingsRef = useRef<ProfileSettings>(profileSettings);
+  profileSettingsRef.current = profileSettings;
+  const preferenceSettingsRef = useRef<PreferenceSettings>(preferenceSettings);
+  preferenceSettingsRef.current = preferenceSettings;
   const notificationSettingsRef = useRef<NotificationSettings>(notificationSettings);
   notificationSettingsRef.current = notificationSettings;
 
@@ -368,7 +397,10 @@ export default function App() {
   const [notifications, setNotifications] = useState<WorkspaceNotification[]>(
     () => initialRetainedData.notifications
   );
-  const [toast, setToast] = useState<ToastItem | null>(null);
+  const notificationsRef = useRef(notifications);
+  notificationsRef.current = notifications;
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastTimersRef = useRef<Record<string, number>>({});
 
   // Modals state
   const [showReviewModal, setShowReviewModal] = useState(false);
@@ -380,20 +412,42 @@ export default function App() {
   const [showAllTasksModal, setShowAllTasksModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
+  const [showResetWorkspaceModal, setShowResetWorkspaceModal] = useState(false);
 
   const [recentTasks, setRecentTasks] = useState<RecentTask[]>(
     () => initialRetainedData.recentTasks
   );
+  const recentTasksRef = useRef(recentTasks);
+  recentTasksRef.current = recentTasks;
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const activeView: OrbitView = activeTab.view;
 
-  const pushToast = (title: string, description?: string) => {
-    const id = `toast-${Date.now()}`;
-    setToast({ id, title, description });
-    window.setTimeout(() => {
-      setToast((current) => (current?.id === id ? null : current));
-    }, 3200);
+  const dismissToast = (id: string) => {
+    const timer = toastTimersRef.current[id];
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      delete toastTimersRef.current[id];
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const pushToast = (
+    title: string,
+    description?: string,
+    variant?: ToastVariant
+  ) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const resolvedVariant = resolveToastVariant(title, description, variant);
+    setToasts((prev) => [
+      ...prev.slice(-2),
+      { id, title, description, variant: resolvedVariant },
+    ]);
+    const timer = window.setTimeout(() => {
+      delete toastTimersRef.current[id];
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3400);
+    toastTimersRef.current[id] = timer;
   };
 
   const pushNotification = (
@@ -453,7 +507,21 @@ export default function App() {
 
   // Sync schedules, automations, and workspace file summaries to server background scheduler
   useEffect(() => {
+    if (isWorkspaceInitializing) return;
+    const normalizedPayload = {
+      schedules: schedules.map(({ nextRun: _ignoredNextRun, ...rest }) => rest),
+      automations,
+      workspaceFiles: libraryFiles.slice(0, 30).map((f) => ({
+        name: f.name,
+        summary: f.summary,
+        content: f.content?.slice(0, 3500),
+      })),
+    };
+    const nextHash = JSON.stringify(normalizedPayload);
+    if (nextHash === lastScheduleSyncHashRef.current) return;
+
     const timer = window.setTimeout(() => {
+      lastScheduleSyncHashRef.current = nextHash;
       void fetch('/api/schedules/sync', {
         method: 'POST',
         headers: {
@@ -463,11 +531,7 @@ export default function App() {
         body: JSON.stringify({
           schedules,
           automations,
-          workspaceFiles: libraryFiles.slice(0, 30).map((f) => ({
-            name: f.name,
-            summary: f.summary,
-            content: f.content?.slice(0, 3500),
-          })),
+          workspaceFiles: normalizedPayload.workspaceFiles,
         }),
       })
         .then((r) => (r.ok ? r.json() : null))
@@ -485,11 +549,13 @@ export default function App() {
             }
           }
         })
-        .catch(() => undefined);
+        .catch(() => {
+          lastScheduleSyncHashRef.current = null;
+        });
     }, 220);
 
     return () => window.clearTimeout(timer);
-  }, [schedules, automations, libraryFiles, supabaseToken]);
+  }, [schedules, automations, libraryFiles, supabaseToken, isWorkspaceInitializing]);
 
   // Poll server background scheduler so automatic runs update UI, notifications, and task history live
   useEffect(() => {
@@ -779,58 +845,113 @@ export default function App() {
     }
   };
 
-  const syncSupabaseStatus = async () => {
-    try {
-      const res = await fetch('/api/supabase/status');
-      if (!res.ok) return;
-      const status = (await res.json()) as SupabaseStatusSummary;
-      setSupabaseStatus(status);
-      if (
-        status.configured &&
-        !supabaseTokenRef.current &&
-        !hasLoadedCloudWorkspaceRef.current
-      ) {
-        void loadCloudWorkspace(null);
-      }
-    } catch {
-      // Keep running in local mode if status probe fails
+  const syncSupabaseStatus = () => {
+    if (supabaseInitPromiseRef.current) {
+      return supabaseInitPromiseRef.current;
     }
+    const run = (async () => {
+      try {
+        const res = await fetch('/api/supabase/status');
+        if (!res.ok) return;
+        const status = (await res.json()) as SupabaseStatusSummary;
+        setSupabaseStatus(status);
+        if (
+          status.configured &&
+          !supabaseTokenRef.current &&
+          !hasLoadedCloudWorkspaceRef.current
+        ) {
+          await loadCloudWorkspace(null);
+        }
+      } catch {
+        // Keep running in local mode if status probe fails
+      } finally {
+        supabaseInitPromiseRef.current = null;
+      }
+    })();
+    supabaseInitPromiseRef.current = run;
+    return run;
   };
 
-  const buildWorkspaceSnapshot = () => ({
-    recentTasks,
-    schedules,
-    automations,
-    libraryFiles,
-    integrations: integrations.map((i) => ({
-      id: i.id,
-      connected: i.connected,
-      lastSynced: i.lastSynced,
-    })),
-    notifications: notifications.slice(0, 50),
-    runHistory: schedulerRunHistory.slice(0, 50),
-    tabsState: {
-      tabs: tabs.slice(0, 20),
-      activeTabId,
-      sessionsByTabId: sanitizeSessionsForStorage(
-        sessionsByTabId,
-        privacySettings.useTaskHistory
-      ),
-    },
-    settings: {
-      privacy: privacySettings,
-      profile: profileSettings,
-      preferences: preferenceSettings,
-      notifications: notificationSettings,
-    },
-  });
+  type WorkspaceSnapshotOverrides = {
+    privacy?: PrivacySettings;
+    profile?: ProfileSettings;
+    preferences?: PreferenceSettings;
+    notifications?: NotificationSettings;
+    recentTasks?: RecentTask[];
+    schedules?: ScheduleItem[];
+    automations?: AutomationRule[];
+    libraryFiles?: LibraryFile[];
+    notificationsFeed?: WorkspaceNotification[];
+    runHistory?: AutomationRunLogEntry[];
+    tabs?: WorkspaceTab[];
+    activeTabId?: string;
+    sessionsByTabId?: Record<string, TabSessionState>;
+  };
+
+  const buildWorkspaceSnapshot = (overrides?: WorkspaceSnapshotOverrides) => {
+    const effPrivacy = overrides?.privacy ?? privacySettingsRef.current;
+    const effProfile = overrides?.profile ?? profileSettingsRef.current;
+    const effPreferences = overrides?.preferences ?? preferenceSettingsRef.current;
+    const effNotifications = overrides?.notifications ?? notificationSettingsRef.current;
+    const effTasks = overrides?.recentTasks ?? recentTasksRef.current;
+    const effSchedules = overrides?.schedules ?? schedulesRef.current;
+    const effAutomations = overrides?.automations ?? automationsRef.current;
+    const effLibraryFiles = overrides?.libraryFiles ?? libraryFilesRef.current;
+    const effNotifFeed = overrides?.notificationsFeed ?? notificationsRef.current;
+    const effRunHistory = overrides?.runHistory ?? schedulerRunHistoryRef.current;
+    const effTabs = overrides?.tabs ?? tabsRef.current;
+    const effActiveTabId = overrides?.activeTabId ?? activeTabIdRef.current;
+    const effSessions = overrides?.sessionsByTabId ?? sessionsRef.current;
+
+    return {
+      recentTasks: effTasks,
+      schedules: effSchedules,
+      automations: effAutomations,
+      libraryFiles: effLibraryFiles,
+      integrations: integrationsRef.current.map((i) => ({
+        id: i.id,
+        connected: i.connected,
+        lastSynced: i.lastSynced,
+      })),
+      notifications: effNotifFeed.slice(0, 50),
+      runHistory: effRunHistory.slice(0, 50),
+      tabsState: {
+        tabs: effTabs.slice(0, 20),
+        activeTabId: effActiveTabId,
+        sessionsByTabId: sanitizeSessionsForStorage(
+          effSessions,
+          effPrivacy.useTaskHistory
+        ),
+      },
+      settings: {
+        privacy: effPrivacy,
+        profile: effProfile,
+        preferences: effPreferences,
+        notifications: effNotifications,
+      },
+    };
+  };
+
+  const computeWorkspaceSyncHash = (
+    snapshot: ReturnType<typeof buildWorkspaceSnapshot>
+  ): string =>
+    JSON.stringify({
+      ...snapshot,
+      schedules: snapshot.schedules.map(({ nextRun: _ignoredNextRun, ...rest }) => rest),
+    });
 
   const saveCloudWorkspaceNow = async (
     tokenOverride?: string | null,
-    quiet = true
+    quiet = true,
+    overrides?: WorkspaceSnapshotOverrides
   ) => {
     const token = tokenOverride ?? supabaseTokenRef.current;
     if (!token && !anonWorkspaceId) return;
+    const snapshot = buildWorkspaceSnapshot(overrides);
+    const syncHash = computeWorkspaceSyncHash(snapshot);
+    if (quiet && syncHash === lastCloudSyncHashRef.current) {
+      return;
+    }
     setSupabaseSyncing(true);
     try {
       const res = await fetch('/api/workspace/state', {
@@ -839,7 +960,7 @@ export default function App() {
           'Content-Type': 'application/json',
           ...getCloudAuthHeaders(token),
         },
-        body: JSON.stringify(buildWorkspaceSnapshot()),
+        body: JSON.stringify(snapshot),
       });
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
@@ -847,17 +968,66 @@ export default function App() {
         error?: string;
       } | null;
       if (res.ok && data?.ok) {
+        lastCloudSyncHashRef.current = syncHash;
         setLastSyncedAt(data.syncedAt || new Date().toISOString());
         if (!quiet) {
           pushToast('Workspace synced to Supabase');
         }
       } else if (!quiet) {
-        pushToast('Cloud sync issue', data?.error || `HTTP ${res.status}`);
+        pushToast('Cloud sync issue', data?.error || `HTTP ${res.status}`, 'error');
       }
     } catch {
-      if (!quiet) pushToast('Unable to reach Supabase sync endpoint');
+      if (!quiet) pushToast('Unable to reach Supabase sync endpoint', undefined, 'error');
     } finally {
       setSupabaseSyncing(false);
+    }
+  };
+
+  const flushWorkspacePersistence = async (
+    overrides?: WorkspaceSnapshotOverrides
+  ): Promise<void> => {
+    if (localSaveTimerRef.current !== null) {
+      window.clearTimeout(localSaveTimerRef.current);
+      localSaveTimerRef.current = null;
+    }
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    const effPrivacy = overrides?.privacy ?? privacySettingsRef.current;
+    const effProfile = overrides?.profile ?? profileSettingsRef.current;
+    const effPreferences = overrides?.preferences ?? preferenceSettingsRef.current;
+    const effNotifications = overrides?.notifications ?? notificationSettingsRef.current;
+
+    privacySettingsRef.current = effPrivacy;
+    profileSettingsRef.current = effProfile;
+    preferenceSettingsRef.current = effPreferences;
+    notificationSettingsRef.current = effNotifications;
+
+    const localSnap = buildPersistedWorkspaceSnapshot({
+      tabs: overrides?.tabs ?? tabsRef.current,
+      activeTabId: overrides?.activeTabId ?? activeTabIdRef.current,
+      sessionsByTabId: overrides?.sessionsByTabId ?? sessionsRef.current,
+      recentTasks: overrides?.recentTasks ?? recentTasksRef.current,
+      schedules: overrides?.schedules ?? schedulesRef.current,
+      automations: overrides?.automations ?? automationsRef.current,
+      libraryFiles: overrides?.libraryFiles ?? libraryFilesRef.current,
+      integrations: integrationsRef.current,
+      notifications: overrides?.notificationsFeed ?? notificationsRef.current,
+      privacySettings: effPrivacy,
+      profileSettings: effProfile,
+      preferenceSettings: effPreferences,
+      notificationSettings: effNotifications,
+    });
+    saveWorkspaceToStorage(localSnap);
+
+    const canSyncCloud = Boolean(
+      supabaseTokenRef.current ||
+        (supabaseStatusRef.current?.configured && anonWorkspaceId)
+    );
+    if (canSyncCloud) {
+      await saveCloudWorkspaceNow(supabaseTokenRef.current, true, overrides);
     }
   };
 
@@ -1011,6 +1181,7 @@ export default function App() {
           }));
         }
         setLastSyncedAt(new Date().toISOString());
+        cloudJustLoadedRef.current = true;
       }
       hasLoadedCloudWorkspaceRef.current = true;
     } finally {
@@ -1085,9 +1256,16 @@ export default function App() {
 
     void loadLibraryFilePayloads().then((payloads) => {
       if (cancelled || Object.keys(payloads).length === 0) return;
-      const hydrated = hydrateLibraryFilesWithPayloads(libraryFilesRef.current, payloads);
-      libraryFilesRef.current = hydrated;
-      setLibraryFiles(hydrated);
+      const prevFiles = libraryFilesRef.current;
+      const hydrated = hydrateLibraryFilesWithPayloads(prevFiles, payloads);
+      const changed = hydrated.some((f, idx) => {
+        const orig = prevFiles[idx];
+        return !orig || f.content !== orig.content || f.base64Data !== orig.base64Data;
+      });
+      if (changed) {
+        libraryFilesRef.current = hydrated;
+        setLibraryFiles(hydrated);
+      }
     });
 
     void Promise.allSettled([
@@ -1112,7 +1290,17 @@ export default function App() {
     const canSyncCloud = Boolean(
       supabaseToken || (supabaseStatus?.configured && anonWorkspaceId)
     );
-    if (!canSyncCloud || !hasLoadedCloudWorkspaceRef.current) return;
+    if (!canSyncCloud || !hasLoadedCloudWorkspaceRef.current || isWorkspaceInitializing) {
+      return;
+    }
+    if (cloudJustLoadedRef.current) {
+      lastCloudSyncHashRef.current = computeWorkspaceSyncHash(buildWorkspaceSnapshot());
+      cloudJustLoadedRef.current = false;
+      return;
+    }
+    const nextHash = computeWorkspaceSyncHash(buildWorkspaceSnapshot());
+    if (nextHash === lastCloudSyncHashRef.current) return;
+
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1128,6 +1316,7 @@ export default function App() {
     supabaseToken,
     supabaseStatus?.configured,
     anonWorkspaceId,
+    isWorkspaceInitializing,
     recentTasks,
     schedules,
     automations,
@@ -1143,6 +1332,53 @@ export default function App() {
     preferenceSettings,
     notificationSettings,
   ]);
+
+  // Flush local & cloud workspace changes cleanly on fast reload / navigation
+  useEffect(() => {
+    const handlePageHide = () => {
+      const persisted = buildPersistedWorkspaceSnapshot({
+        tabs: tabsRef.current,
+        activeTabId: activeTabIdRef.current,
+        sessionsByTabId: sessionsRef.current,
+        recentTasks: recentTasksRef.current,
+        schedules: schedulesRef.current,
+        automations: automationsRef.current,
+        libraryFiles: libraryFilesRef.current,
+        integrations: integrationsRef.current,
+        notifications: notificationsRef.current,
+        privacySettings: privacySettingsRef.current,
+        profileSettings: profileSettingsRef.current,
+        preferenceSettings: preferenceSettingsRef.current,
+        notificationSettings: notificationSettingsRef.current,
+      });
+      saveWorkspaceToStorage(persisted);
+
+      const canSyncCloud = Boolean(
+        supabaseTokenRef.current ||
+          (supabaseStatusRef.current?.configured && anonWorkspaceId)
+      );
+      if (!canSyncCloud || !hasLoadedCloudWorkspaceRef.current) return;
+      const cloudSnap = buildWorkspaceSnapshot();
+      const hash = computeWorkspaceSyncHash(cloudSnap);
+      if (hash === lastCloudSyncHashRef.current) return;
+      const bodyStr = JSON.stringify(cloudSnap);
+      if (bodyStr.length < 60_000) {
+        lastCloudSyncHashRef.current = hash;
+        void fetch('/api/workspace/state', {
+          method: 'PUT',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            ...getCloudAuthHeaders(supabaseTokenRef.current),
+          },
+          body: bodyStr,
+        }).catch(() => undefined);
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [anonWorkspaceId]);
 
   // Global Cmd+K / Ctrl+K and Escape shortcuts
   useEffect(() => {
@@ -1164,7 +1400,14 @@ export default function App() {
   }, [preferenceSettings.keyboardShortcuts]);
 
   const navigateToView = (view: OrbitView, targetTabId: string = activeTabId) => {
-    setTabs((prev) => openOrAddWorkspaceTab(prev, targetTabId, view).tabs);
+    const targetSession = sessionsRef.current[targetTabId];
+    const tasksTitle =
+      targetSession && targetSession.messages.length > 0
+        ? targetSession.activeTask.title
+        : undefined;
+    setTabs((prev) =>
+      openOrAddWorkspaceTab(prev, targetTabId, view, tasksTitle).tabs
+    );
     setMobileNavOpen(false);
   };
 
@@ -1299,15 +1542,27 @@ export default function App() {
       approval: geminiActive ? undefined : planned.assistantMessage.approval,
     };
 
+    const isFollowUpTurn = !freshSession && baseMessages.length > 0 && !replaceMessageId;
+    const establishedTitle =
+      isFollowUpTurn &&
+      tabSnap.activeTask.title &&
+      tabSnap.activeTask.title !== 'Orbit agent ready'
+        ? tabSnap.activeTask.title
+        : planned.activeTask.title;
+
     const initialActiveTask: ActiveWorkspaceTask = geminiActive
       ? {
           ...planned.activeTask,
+          title: establishedTitle,
           sourcesCount: resolvedSources.length,
           requiresReview: false,
           toolCalls: [],
           swarmAgents: initialLiveSwarm,
         }
-      : planned.activeTask;
+      : {
+          ...planned.activeTask,
+          title: establishedTitle,
+        };
 
     const initialArtifact: ArtifactItem | null = planned.artifact
       ? geminiActive
@@ -1364,16 +1619,15 @@ export default function App() {
       };
     });
 
+    const formattedTabTitle =
+      establishedTitle.length > 22
+        ? `${establishedTitle.slice(0, 22).trimEnd()}…`
+        : establishedTitle;
+
     setTabs((prev) =>
       prev.map((t) =>
         t.id === targetTabId && t.view === 'tasks'
-          ? {
-              ...t,
-              title:
-                planned.activeTask.title.length > 22
-                  ? `${planned.activeTask.title.slice(0, 19).trim()}...`
-                  : planned.activeTask.title,
-            }
+          ? { ...t, title: formattedTabTitle }
           : t
       )
     );
@@ -1515,7 +1769,7 @@ export default function App() {
         ),
       }));
       setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
-      pushToast('Agent run error', errorText.slice(0, 140));
+      pushToast('Agent run error', errorText.slice(0, 140), 'error');
     };
 
     const applyLiveResult = (liveData: {
@@ -1593,7 +1847,14 @@ export default function App() {
         activeTask: advanceTaskStep(
           {
             ...prev.activeTask,
-            title: updatedArtifact ? updatedArtifact.title : prev.activeTask.title,
+            title:
+              isFollowUpTurn &&
+              prev.activeTask.title &&
+              prev.activeTask.title !== 'Orbit agent ready'
+                ? prev.activeTask.title
+                : updatedArtifact
+                ? updatedArtifact.title
+                : prev.activeTask.title,
             sourcesCount: Math.max(resolvedSources.length, liveCitations.length),
             requiresReview: Boolean(liveData.approval),
             toolCalls: liveTools,
@@ -1849,14 +2110,42 @@ export default function App() {
     }
   };
 
+  const settleInterruptedTaskInHistory = (
+    tabId: string,
+    finalStatus: 'Stopped' | 'Completed' = 'Stopped'
+  ) => {
+    const snap = sessionsRef.current[tabId];
+    if (!snap || !snap.activeRecentTaskId || snap.messages.length === 0) return;
+    const wasInterruptedRun = Boolean(
+      runningByTabRef.current[tabId] || snap.messages.some((m) => m.isStreaming)
+    );
+    if (!wasInterruptedRun) return;
+
+    const settledMessages = finalizeInterruptedSessionMessages(snap.messages);
+    const settledTask: ActiveWorkspaceTask = snap.activeTask;
+
+    setRecentTasks((prev) =>
+      upsertRecentTaskFromSession(prev, {
+        activeRecentTaskId: snap.activeRecentTaskId,
+        messages: settledMessages,
+        artifactsById: snap.artifactsById,
+        activeArtifact: snap.activeArtifact,
+        activeTask: settledTask,
+        mode: snap.agentMode,
+        status: finalStatus,
+      }).recentTasks
+    );
+  };
+
   const handleNewTask = () => {
+    settleInterruptedTaskInHistory(activeTabId, 'Stopped');
     clearTabTimers(activeTabId);
     abortByTabRef.current[activeTabId]?.abort();
     abortByTabRef.current[activeTabId] = null;
     pausedByTabRef.current[activeTabId] = false;
     setPausedByTab((prev) => ({ ...prev, [activeTabId]: false }));
     setRunningByTab((prev) => ({ ...prev, [activeTabId]: false }));
-    updateTabSession(activeTabId, () => createEmptyTabSession());
+    updateTabSession(activeTabId, (prev) => createEmptyTabSession(prev.agentMode));
     setTabs((prev) =>
       prev.map((t) =>
         t.id === activeTabId ? { ...t, view: 'tasks', title: 'Orbit' } : t
@@ -2087,6 +2376,7 @@ export default function App() {
 
   const handleStopRun = () => {
     const targetTabId = activeTabId;
+    settleInterruptedTaskInHistory(targetTabId, 'Stopped');
     clearTabTimers(targetTabId);
     abortByTabRef.current[targetTabId]?.abort();
     abortByTabRef.current[targetTabId] = null;
@@ -2096,29 +2386,15 @@ export default function App() {
     updateTabSession(targetTabId, (prev) => ({
       ...prev,
       sessionDirty: true,
-      messages: prev.messages.map((m) =>
-        m.isStreaming
-          ? {
-              ...m,
-              isStreaming: false,
-              content: m.content || 'Run stopped by user.',
-              reasoningSteps: (m.reasoningSteps ?? []).map((s) =>
-                s.status === 'running' ? { ...s, status: 'skipped' as const } : s
-              ),
-              swarmAgents: m.swarmAgents?.map((a) =>
-                a.status === 'working'
-                  ? { ...a, status: 'failed' as const, currentActivity: 'Stopped by user' }
-                  : a
-              ),
-            }
-          : m
-      ),
+      messages: finalizeInterruptedSessionMessages(prev.messages),
+      activeTask: { ...prev.activeTask, statusLabel: 'Stopped' },
     }));
-    pushToast('Agent run stopped');
+    pushToast('Agent run stopped', undefined, 'warning');
   };
 
   const handleSelectRecentTask = (task: RecentTask) => {
     const targetTabId = activeTabId;
+    settleInterruptedTaskInHistory(targetTabId, 'Stopped');
     clearTabTimers(targetTabId);
     abortByTabRef.current[targetTabId]?.abort();
     abortByTabRef.current[targetTabId] = null;
@@ -2191,6 +2467,7 @@ export default function App() {
       navigateToView('tasks', tabId);
       return;
     }
+    settleInterruptedTaskInHistory(tabId, 'Stopped');
     clearTabTimers(tabId);
     abortByTabRef.current[tabId]?.abort();
     delete abortByTabRef.current[tabId];
@@ -2398,11 +2675,30 @@ export default function App() {
   };
 
   const handleUploadLibraryFiles = async (fileList: FileList) => {
+    const rawFiles = Array.from(fileList);
+    if (rawFiles.length === 0) return;
+
+    const { accepted, rejected } = validateWorkspaceUploadFiles(rawFiles);
+    if (rejected.length > 0) {
+      const sample = rejected[0];
+      const names = rejected.map((r) => r.name).join(', ');
+      pushToast(
+        rejected.length === 1
+          ? `Blocked "${sample.name}"`
+          : `Blocked ${rejected.length} unsupported files`,
+        rejected.length === 1 ? sample.reason : `${names} — ${sample.reason}`,
+        'error'
+      );
+    }
+    if (accepted.length === 0) {
+      return;
+    }
+
     setIsLibraryRefreshing(true);
     const uploadPromise = (async () => {
       try {
         const newFiles = await Promise.all(
-          Array.from(fileList).map((f, idx) => readBrowserFileAsLibraryFile(f, idx))
+          accepted.map((f, idx) => readBrowserFileAsLibraryFile(f, idx))
         );
         upsertUploadedFilesIntoLibrary(newFiles);
         pushToast(
@@ -2427,7 +2723,24 @@ export default function App() {
     const targetTabId = activeTabId;
     const rawFiles = Array.from(fileList);
     if (rawFiles.length === 0) return;
-    const names = rawFiles.map((f) => f.name);
+
+    const { accepted, rejected } = validateWorkspaceUploadFiles(rawFiles);
+    if (rejected.length > 0) {
+      const sample = rejected[0];
+      const names = rejected.map((r) => r.name).join(', ');
+      pushToast(
+        rejected.length === 1
+          ? `Blocked "${sample.name}"`
+          : `Blocked ${rejected.length} unsupported files`,
+        rejected.length === 1 ? sample.reason : `${names} — ${sample.reason}`,
+        'error'
+      );
+    }
+    if (accepted.length === 0) {
+      return;
+    }
+
+    const names = accepted.map((f) => f.name);
     updateTabSession(targetTabId, (prev) => ({
       ...prev,
       attachedFiles: Array.from(new Set([...prev.attachedFiles, ...names])),
@@ -2435,7 +2748,7 @@ export default function App() {
 
     const uploadPromise = (async () => {
       const parsedFiles = await Promise.all(
-        rawFiles.map((f, idx) => readBrowserFileAsLibraryFile(f, idx))
+        accepted.map((f, idx) => readBrowserFileAsLibraryFile(f, idx))
       );
       upsertUploadedFilesIntoLibrary(parsedFiles);
       pushToast(
@@ -2455,12 +2768,15 @@ export default function App() {
   };
 
   const handleSaveArtifactToLibrary = (artifact: ArtifactItem) => {
-    const filename = `${artifact.title.replace(/[^a-zA-Z0-9\s-]/g, '').trim() || 'Orbit-artifact'}.docx`;
+    const filename = buildUniqueCanvasLibraryFilename(
+      artifact.title,
+      libraryFilesRef.current
+    );
     const saved: LibraryFile = {
       id: `file-art-${Date.now()}`,
       name: filename,
-      typeLabel: 'DOCX document',
-      extension: 'DOCX',
+      typeLabel: 'Markdown document',
+      extension: 'Other',
       addedDate: formatShortWorkspaceDate(),
       location: 'In workspace',
       sizeLabel: `${Math.max(1, Math.round(artifact.content.length / 1024))} KB`,
@@ -2586,18 +2902,38 @@ export default function App() {
     clearWorkspaceStorage();
     void clearLibraryFilePayloads();
 
+    seenServerRunIdsRef.current.clear();
+    hasInitializedSchedulerPollRef.current = false;
+    lastScheduleSyncHashRef.current = null;
+    lastCloudSyncHashRef.current = null;
+
+    const freshSchedules = INITIAL_SCHEDULES.map((s) => normalizeScheduleItem(s));
+    const freshSessions = { [INITIAL_TABS[0].id]: createEmptyTabSession() };
+
+    tabsRef.current = INITIAL_TABS;
+    activeTabIdRef.current = INITIAL_TABS[0].id;
+    sessionsRef.current = freshSessions;
+    schedulesRef.current = freshSchedules;
+    automationsRef.current = INITIAL_AUTOMATIONS;
+    libraryFilesRef.current = INITIAL_LIBRARY_FILES;
+    recentTasksRef.current = INITIAL_RECENT_TASKS;
+    notificationsRef.current = INITIAL_NOTIFICATIONS;
+    schedulerRunHistoryRef.current = [];
+    privacySettingsRef.current = INITIAL_PRIVACY_SETTINGS;
+    profileSettingsRef.current = INITIAL_PROFILE_SETTINGS;
+    preferenceSettingsRef.current = INITIAL_PREFERENCE_SETTINGS;
+    notificationSettingsRef.current = INITIAL_NOTIFICATION_SETTINGS;
+
     setTabs(INITIAL_TABS);
     setActiveTabId(INITIAL_TABS[0].id);
-    const freshSessions = { [INITIAL_TABS[0].id]: createEmptyTabSession() };
-    sessionsRef.current = freshSessions;
     setSessionsByTabId(freshSessions);
     setRunningByTab({});
     setPausedByTab({});
     setRevisingByTab({});
-    setSchedules(INITIAL_SCHEDULES);
+    setSchedules(freshSchedules);
     setAutomations(INITIAL_AUTOMATIONS);
+    setSchedulerRunHistory([]);
     setLibraryFiles(INITIAL_LIBRARY_FILES);
-    libraryFilesRef.current = INITIAL_LIBRARY_FILES;
     setIntegrations(INITIAL_INTEGRATIONS);
     setRecentTasks(INITIAL_RECENT_TASKS);
     setNotifications(INITIAL_NOTIFICATIONS);
@@ -2605,6 +2941,27 @@ export default function App() {
     setProfileSettings(INITIAL_PROFILE_SETTINGS);
     setPreferenceSettings(INITIAL_PREFERENCE_SETTINGS);
     setNotificationSettings(INITIAL_NOTIFICATION_SETTINGS);
+
+    void fetch('/api/schedules/reset', {
+      method: 'POST',
+      headers: getCloudAuthHeaders(),
+    }).catch(() => undefined);
+
+    void flushWorkspacePersistence({
+      tabs: INITIAL_TABS,
+      activeTabId: INITIAL_TABS[0].id,
+      sessionsByTabId: freshSessions,
+      recentTasks: INITIAL_RECENT_TASKS,
+      schedules: freshSchedules,
+      automations: INITIAL_AUTOMATIONS,
+      libraryFiles: INITIAL_LIBRARY_FILES,
+      notificationsFeed: INITIAL_NOTIFICATIONS,
+      runHistory: [],
+      privacy: INITIAL_PRIVACY_SETTINGS,
+      profile: INITIAL_PROFILE_SETTINGS,
+      preferences: INITIAL_PREFERENCE_SETTINGS,
+      notifications: INITIAL_NOTIFICATION_SETTINGS,
+    });
 
     void syncIntegrationsStatus();
     void syncComposioFromServer(false, false);
@@ -2652,7 +3009,7 @@ export default function App() {
         ),
         activeTask: { ...prev.activeTask, requiresReview: false },
       }));
-      pushToast(`${approval.integrationName} write blocked`, reason);
+      pushToast(`${approval.integrationName} write blocked`, reason, 'error');
       pushNotification(`Blocked write to ${approval.integrationName}`, {
         targetView: 'integrations',
         settingKey: 'reviewApprovals',
@@ -2889,13 +3246,15 @@ export default function App() {
             navigateToView('settings');
           }}
           onOpenFeedback={() => setShowFeedbackModal(true)}
-          onResetWorkspace={handleResetWorkspace}
+          onResetWorkspace={() => setShowResetWorkspaceModal(true)}
           onOpenMobileNav={() => setMobileNavOpen(true)}
         />
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {activeView === 'tasks' && (
             <TasksView
+              activeTabId={activeTabId}
+              activeRecentTaskId={activeRecentTaskId}
               promptValue={promptValue}
               onPromptChange={(value) =>
                 updateTabSession(activeTabId, (prev) => ({
@@ -3051,41 +3410,48 @@ export default function App() {
                 }
                 onTestAutomation={(rule) => {
                   const targetTabId = activeTabId;
-                  setAutomations((prev) =>
-                    prev.map((a) =>
-                      a.id === rule.id
-                        ? { ...a, runCount: (a.runCount ?? 0) + 1 }
-                        : a
-                    )
-                  );
                   const workspaceSources = libraryFilesRef.current
                     .slice(0, 3)
                     .map((f) => f.name);
                   const sampleFile = libraryFilesRef.current[0];
-                  void fetch('/api/automations/trigger', {
-                    method: 'POST',
-                    headers: {
-                      'Content-Type': 'application/json',
-                      ...getCloudAuthHeaders(),
-                    },
-                    body: JSON.stringify({
-                      ruleId: rule.id,
-                      trigger: rule.trigger,
-                      action: rule.action,
-                      fileName: sampleFile?.name,
-                      fileContent: sampleFile?.content || sampleFile?.summary || '',
-                    }),
-                  }).catch(() => undefined);
+
+                  if (rule.enabled) {
+                    setAutomations((prev) =>
+                      prev.map((a) =>
+                        a.id === rule.id
+                          ? { ...a, runCount: (a.runCount ?? 0) + 1 }
+                          : a
+                      )
+                    );
+                    void fetch('/api/automations/trigger', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...getCloudAuthHeaders(),
+                      },
+                      body: JSON.stringify({
+                        ruleId: rule.id,
+                        trigger: rule.trigger,
+                        action: rule.action,
+                        fileName: sampleFile?.name,
+                        fileContent: sampleFile?.content || sampleFile?.summary || '',
+                      }),
+                    }).catch(() => undefined);
+                  }
 
                   navigateToView('tasks', targetTabId);
-                  const prompt = `Test automation rule: "${rule.trigger} → ${rule.action}". Analyze workspace sources, process trigger conditions, and generate the resulting automated output.`;
+                  const prompt = `${rule.enabled ? 'Test automation rule' : 'Dry-run paused automation rule'}: "${rule.trigger} → ${rule.action}". Analyze workspace sources, process trigger conditions, and generate the resulting automated output.`;
                   void startStreamingTurn(prompt, workspaceSources, true, undefined, {
                     freshSession: true,
                     tabId: targetTabId,
                   });
                   pushToast(
-                    `Testing automation: "${rule.trigger}"`,
-                    'Live AI agent running workflow in Workspace'
+                    rule.enabled
+                      ? `Testing automation: "${rule.trigger}"`
+                      : `Testing paused rule (dry-run): "${rule.trigger}"`,
+                    rule.enabled
+                      ? 'Live AI agent running workflow in Workspace'
+                      : 'Executing dry run in tasks without changing automation trigger state'
                   );
                 }}
                 onDeleteAutomation={(id) => {
@@ -3194,35 +3560,76 @@ export default function App() {
                 onSupabaseSignUp={handleSupabaseSignUp}
                 onSupabaseSignOut={handleSupabaseSignOut}
                 onSupabaseSyncNow={() => saveCloudWorkspaceNow(supabaseToken, false)}
+                onFlushSettings={flushWorkspacePersistence}
               />
             </Suspense>
           )}
         </main>
 
-        {/* Subtle Non-Intrusive Toast Banner */}
-        {toast && (
+        {/* Non-Intrusive Semantic Toast Stack (bottom on mobile so page H1 never collides) */}
+        {toasts.length > 0 && (
           <div
-            role="status"
             aria-live="polite"
-            className="fixed top-14 right-4 z-40 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-1.5 shadow-md sm:top-1.5 sm:right-auto sm:left-1/2 sm:-translate-x-1/2"
+            className={`fixed left-3 right-3 z-40 flex flex-col gap-2 sm:left-1/2 sm:right-auto sm:top-1.5 sm:bottom-auto sm:w-auto sm:max-w-[520px] sm:-translate-x-1/2 sm:items-center ${
+              activeView === 'tasks' && messages.length > 0
+                ? 'bottom-28 sm:bottom-auto'
+                : 'bottom-3 sm:bottom-auto'
+            }`}
           >
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-orbit-teal-strong text-white">
-              <Check className="h-3 w-3 stroke-[2.5]" />
-            </span>
-            <div className="text-[13px]">
-              <span className="font-medium text-orbit-ink">{toast.title}</span>
-              {toast.description && (
-                <span className="ml-1.5 text-orbit-muted">— {toast.description}</span>
-              )}
-            </div>
-            <button
-              type="button"
-              aria-label="Dismiss notification"
-              onClick={() => setToast(null)}
-              className="ml-1 cursor-pointer rounded p-0.5 text-orbit-subtle-ink hover:text-orbit-ink"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            {toasts.map((item) => {
+              const variant = resolveToastVariant(
+                item.title,
+                item.description,
+                item.variant
+              );
+              const badgeClasses =
+                variant === 'error'
+                  ? 'bg-orbit-danger text-white'
+                  : variant === 'warning'
+                  ? 'bg-amber-500 text-white'
+                  : 'bg-orbit-teal-strong text-white';
+              const borderClasses =
+                variant === 'error'
+                  ? 'border-orbit-danger/40 bg-orbit-surface'
+                  : variant === 'warning'
+                  ? 'border-amber-500/40 bg-orbit-surface'
+                  : 'border-orbit-border bg-orbit-surface';
+              return (
+                <div
+                  key={item.id}
+                  role={variant === 'error' ? 'alert' : 'status'}
+                  className={`flex w-full items-start gap-2 rounded-xl border px-3.5 py-2 shadow-md sm:w-auto sm:items-center ${borderClasses}`}
+                >
+                  <span
+                    className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full sm:mt-0 ${badgeClasses}`}
+                  >
+                    {variant === 'error' ? (
+                      <AlertCircle className="h-3.5 w-3.5 stroke-[2.25]" />
+                    ) : variant === 'warning' ? (
+                      <AlertTriangle className="h-3 w-3 stroke-[2.25]" />
+                    ) : (
+                      <Check className="h-3 w-3 stroke-[2.5]" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1 text-[13px] leading-snug">
+                    <span className="font-medium text-orbit-ink">{item.title}</span>
+                    {item.description && (
+                      <span className="ml-1.5 text-orbit-muted">
+                        — {item.description}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss notification"
+                    onClick={() => dismissToast(item.id)}
+                    className="ml-1 shrink-0 cursor-pointer rounded p-0.5 text-orbit-subtle-ink hover:text-orbit-ink"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -3244,7 +3651,7 @@ export default function App() {
         const pendingApprovalMsg =
           (reviewApprovalMsgId
             ? messages.find(
-                (m) => m.id === reviewApprovalMsgId && m.approval?.status === 'pending'
+                (m) => m.id === reviewApprovalMsgId && Boolean(m.approval)
               )
             : undefined) ??
           [...messages].reverse().find((m) => m.approval?.status === 'pending');
@@ -3433,6 +3840,31 @@ export default function App() {
           tasks={recentTasks}
           onSelectTask={handleSelectRecentTask}
           onDeleteTask={(taskId) => {
+            const matchingTabIds = findTabIdsWithActiveTask(
+              sessionsRef.current,
+              taskId
+            );
+            for (const tid of matchingTabIds) {
+              clearTabTimers(tid);
+              abortByTabRef.current[tid]?.abort();
+              abortByTabRef.current[tid] = null;
+              pausedByTabRef.current[tid] = false;
+              setPausedByTab((prev) => ({ ...prev, [tid]: false }));
+              setRunningByTab((prev) => ({ ...prev, [tid]: false }));
+              updateTabSession(tid, (prev) =>
+                createEmptyTabSession(prev.agentMode)
+              );
+            }
+            if (matchingTabIds.length > 0) {
+              const affectedSet = new Set(matchingTabIds);
+              setTabs((prev) =>
+                prev.map((t) =>
+                  affectedSet.has(t.id) && t.view === 'tasks'
+                    ? { ...t, title: 'Orbit' }
+                    : t
+                )
+              );
+            }
             setRecentTasks((prev) => prev.filter((t) => t.id !== taskId));
             pushToast('Removed task from history');
           }}
@@ -3454,6 +3886,13 @@ export default function App() {
             setScheduleDraftPrompt('');
             setShowCreateScheduleModal(true);
           }}
+        />
+      )}
+
+      {showResetWorkspaceModal && (
+        <ResetWorkspaceModal
+          onClose={() => setShowResetWorkspaceModal(false)}
+          onConfirm={handleResetWorkspace}
         />
       )}
 

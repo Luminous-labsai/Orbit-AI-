@@ -27,8 +27,15 @@ import {
   LibraryFile,
   ProfileSettings,
   RecentTask,
+  ToastVariant,
 } from '../../types/orbit';
 import { buildContextMentions } from '../../utils/agentEngine';
+import {
+  MAX_TASK_PROMPT_CHARS,
+  WARN_TASK_PROMPT_CHARS,
+  hasBlockedDragMime,
+  validateTaskPrompt,
+} from '../../utils/orbitState';
 import {
   composePromptWithVoice,
   formatSpeechErrorMessage,
@@ -44,6 +51,8 @@ const ArtifactCanvasPane = React.lazy(() =>
 );
 
 interface TasksViewProps {
+  activeTabId?: string;
+  activeRecentTaskId?: string | null;
   promptValue: string;
   onPromptChange: (value: string) => void;
   agentMode: AgentMode;
@@ -86,7 +95,7 @@ interface TasksViewProps {
   integrations: IntegrationItem[];
   recentTasks: RecentTask[];
   profile: ProfileSettings;
-  onNotify: (title: string, description?: string) => void;
+  onNotify: (title: string, description?: string, variant?: ToastVariant) => void;
   isLoading?: boolean;
   supabaseToken?: string | null;
 }
@@ -99,6 +108,8 @@ const MODE_LABELS: Record<AgentMode, string> = {
 };
 
 export function TasksView({
+  activeTabId,
+  activeRecentTaskId,
   promptValue,
   onPromptChange,
   agentMode,
@@ -146,15 +157,60 @@ export function TasksView({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const voiceStartWatchdogRef = useRef<number | null>(null);
+  const manualVoiceStopRef = useRef(false);
   const basePromptRef = useRef<string>('');
 
   const [isDragging, setIsDragging] = useState(false);
+  const [blockedDragActive, setBlockedDragActive] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [voiceAutoRun, setVoiceAutoRun] = useState(true);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [activeMentionIndex, setActiveMentionIndex] = useState(0);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+
+  const modeMenuRef = useRef<HTMLDivElement>(null);
+  const contextPickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setValidationError(null);
+    setMentionQuery(null);
+    setActiveMentionIndex(0);
+  }, [activeTabId, activeTask.id, messages.length === 0]);
+
+  useEffect(() => {
+    setActiveMentionIndex(0);
+  }, [mentionQuery]);
+
+  useEffect(() => {
+    if (!modeMenuOpen && mentionQuery === null) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (modeMenuOpen && modeMenuRef.current && !modeMenuRef.current.contains(target)) {
+        setModeMenuOpen(false);
+      }
+      if (mentionQuery !== null && contextPickerRef.current && !contextPickerRef.current.contains(target)) {
+        const contextBtn = document.querySelector('[data-context-button="true"]');
+        if (!contextBtn?.contains(target)) {
+          setMentionQuery(null);
+        }
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModeMenuOpen(false);
+        setMentionQuery(null);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [modeMenuOpen, mentionQuery]);
 
   const voiceAutoRunRef = useRef(voiceAutoRun);
   voiceAutoRunRef.current = voiceAutoRun;
@@ -186,6 +242,10 @@ export function TasksView({
 
   useEffect(() => {
     return () => {
+      if (voiceStartWatchdogRef.current !== null) {
+        window.clearTimeout(voiceStartWatchdogRef.current);
+        voiceStartWatchdogRef.current = null;
+      }
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -196,6 +256,16 @@ export function TasksView({
       }
     };
   }, []);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxHeight = inConversation ? 132 : 220;
+    const minHeight = inConversation ? 40 : 72;
+    const targetHeight = Math.max(minHeight, Math.min(el.scrollHeight, maxHeight));
+    el.style.height = `${targetHeight}px`;
+  }, [promptValue, inConversation, canvasMode, isRunning]);
 
   useEffect(() => {
     if (inConversation) {
@@ -209,6 +279,7 @@ export function TasksView({
 
     const match = nextVal.match(/@([a-zA-Z0-9._\-\s]{0,24})$/);
     if (match) {
+      setModeMenuOpen(false);
       setMentionQuery(match[1]);
     } else {
       setMentionQuery(null);
@@ -225,8 +296,17 @@ export function TasksView({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!promptValue.trim()) {
-      setValidationError('Please describe a task or select a suggested task below.');
+    const check = validateTaskPrompt(promptValue);
+    if (!check.valid) {
+      const errMsg = check.error || 'Please review your prompt.';
+      setValidationError(errMsg);
+      if (promptValue.length > MAX_TASK_PROMPT_CHARS) {
+        onNotify(
+          'Prompt too long',
+          `Limit is ${MAX_TASK_PROMPT_CHARS.toLocaleString()} characters.`,
+          'error'
+        );
+      }
       textareaRef.current?.focus();
       return;
     }
@@ -250,7 +330,16 @@ export function TasksView({
     onAttachFiles(names);
   };
 
+  const clearVoiceWatchdog = () => {
+    if (voiceStartWatchdogRef.current !== null) {
+      window.clearTimeout(voiceStartWatchdogRef.current);
+      voiceStartWatchdogRef.current = null;
+    }
+  };
+
   const stopVoiceRecognition = () => {
+    clearVoiceWatchdog();
+    manualVoiceStopRef.current = true;
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -272,12 +361,18 @@ export function TasksView({
     const SpeechCtor = getSpeechRecognitionConstructor();
     if (!SpeechCtor) {
       const msg =
-        'Voice input is not supported in this browser. Try Chrome, Edge, or Safari.';
+        'Voice dictation is not supported in this browser. Please use Chrome, Edge, or Safari.';
       setValidationError(msg);
-      onNotify('Voice input unavailable', 'SpeechRecognition API not supported');
+      onNotify(
+        'Voice input unavailable',
+        'SpeechRecognition API is not supported in this browser environment',
+        'error'
+      );
       return;
     }
 
+    clearVoiceWatchdog();
+    manualVoiceStopRef.current = false;
     setValidationError(null);
     setInterimTranscript('');
     basePromptRef.current = promptValue;
@@ -291,13 +386,21 @@ export function TasksView({
         : 'en-US';
     recognition.maxAlternatives = 1;
 
+    let started = false;
     let handledFinal = false;
+    let receivedResult = false;
+    let receivedError = false;
 
     recognition.onstart = () => {
+      started = true;
+      clearVoiceWatchdog();
       setIsListening(true);
     };
 
     recognition.onresult = (event) => {
+      started = true;
+      clearVoiceWatchdog();
+      receivedResult = true;
       const chunks: string[] = [];
       let hasFinal = false;
       for (let i = 0; i < event.results.length; i += 1) {
@@ -348,19 +451,19 @@ export function TasksView({
           if (callbacks.isRunning && !callbacks.isPaused) {
             callbacks.onTogglePause();
           } else {
-            callbacks.onNotify('Voice command', 'No active run to pause');
+            callbacks.onNotify('Voice command', 'No active run to pause', 'warning');
           }
         } else if (parsed.action === 'resume') {
           if (callbacks.isRunning && callbacks.isPaused) {
             callbacks.onTogglePause();
           } else {
-            callbacks.onNotify('Voice command', 'No paused run to resume');
+            callbacks.onNotify('Voice command', 'No paused run to resume', 'warning');
           }
         } else if (parsed.action === 'stop') {
           if (callbacks.isRunning) {
             callbacks.onStopRun();
           } else {
-            callbacks.onNotify('Voice command', 'No active run to stop');
+            callbacks.onNotify('Voice command', 'No active run to stop', 'warning');
           }
         } else if (parsed.action === 'clear') {
           callbacks.onNewChat();
@@ -389,37 +492,82 @@ export function TasksView({
     };
 
     recognition.onerror = (event) => {
+      clearVoiceWatchdog();
+      receivedError = true;
       setIsListening(false);
       setInterimTranscript('');
       recognitionRef.current = null;
-      const msg = formatSpeechErrorMessage(event.error);
+      const msg =
+        event.error === 'aborted' && !manualVoiceStopRef.current
+          ? 'Voice dictation ended without microphone access or was interrupted in this browser.'
+          : formatSpeechErrorMessage(event.error);
       if (msg) {
         setValidationError(msg);
+        onNotify('Voice input issue', msg, 'error');
       }
     };
 
     recognition.onend = () => {
+      clearVoiceWatchdog();
       setIsListening(false);
       setInterimTranscript('');
       recognitionRef.current = null;
+      if (!manualVoiceStopRef.current && !receivedResult && !receivedError && !handledFinal) {
+        const msg =
+          'No voice transcript was captured. Check microphone access or type your prompt.';
+        setValidationError(msg);
+        onNotify('Voice input ended', msg, 'warning');
+      }
     };
 
     recognitionRef.current = recognition;
+    voiceStartWatchdogRef.current = window.setTimeout(() => {
+      voiceStartWatchdogRef.current = null;
+      if (started || manualVoiceStopRef.current || receivedError || receivedResult) return;
+      manualVoiceStopRef.current = true;
+      try {
+        recognition.abort();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+      setIsListening(false);
+      const msg =
+        'Microphone dictation could not start in this browser or preview frame. Check microphone permission or type your prompt.';
+      setValidationError(msg);
+      onNotify('Voice input unavailable', msg, 'error');
+    }, 1200);
+
     try {
       recognition.start();
     } catch {
+      clearVoiceWatchdog();
       recognitionRef.current = null;
       setIsListening(false);
-      setValidationError(
-        'Unable to start voice recognition. Check microphone permissions and try again.'
-      );
+      const msg =
+        'Unable to start voice recognition. Check microphone permissions and try again.';
+      setValidationError(msg);
+      onNotify('Voice input unavailable', msg, 'error');
     }
   };
 
   const mentionResults =
     mentionQuery !== null
-      ? buildContextMentions(libraryFiles, integrations, recentTasks, mentionQuery)
+      ? buildContextMentions(
+          libraryFiles,
+          integrations,
+          recentTasks,
+          mentionQuery,
+          activeRecentTaskId
+        )
       : [];
+  const safeMentionIdx =
+    mentionResults.length > 0
+      ? Math.min(Math.max(0, activeMentionIndex), mentionResults.length - 1)
+      : -1;
+
+  const isOverPromptLimit = promptValue.length > MAX_TASK_PROMPT_CHARS;
+  const isNearPromptLimit = promptValue.length >= WARN_TASK_PROMPT_CHARS;
 
   const renderComposer = (compact: boolean) => (
     <form
@@ -427,25 +575,35 @@ export function TasksView({
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragging(true);
+        setBlockedDragActive(hasBlockedDragMime(e.dataTransfer?.items));
       }}
-      onDragLeave={() => setIsDragging(false)}
+      onDragLeave={() => {
+        setIsDragging(false);
+        setBlockedDragActive(false);
+      }}
       onDrop={(e) => {
         e.preventDefault();
         setIsDragging(false);
+        setBlockedDragActive(false);
         handleFilesSelected(e.dataTransfer.files);
       }}
       className={`relative rounded-2xl border bg-orbit-surface shadow-xs transition-all ${
-        isDragging
+        blockedDragActive
+          ? 'border-orbit-danger bg-orbit-danger-soft ring-2 ring-orbit-danger/20'
+          : isDragging
           ? 'border-orbit-purple bg-orbit-lavender-soft ring-2 ring-orbit-purple/20'
+          : isOverPromptLimit
+          ? 'border-orbit-danger ring-2 ring-orbit-danger/15'
           : 'border-orbit-border focus-within:border-orbit-border-strong focus-within:shadow-md'
       }`}
     >
       {/* Floating @-Mention Context Picker */}
       {mentionQuery !== null && (
         <div
+          ref={contextPickerRef}
           role="listbox"
           aria-label="Context mentions"
-          className={`absolute right-2 left-2 z-30 overflow-hidden rounded-2xl border border-orbit-border bg-orbit-surface p-1.5 shadow-2xl sm:right-auto sm:left-4 sm:w-80 ${
+          className={`absolute right-2 left-2 z-30 overflow-hidden rounded-2xl border border-orbit-border bg-orbit-surface p-1.5 shadow-2xl sm:right-auto sm:left-4 sm:w-[380px] ${
             compact ? 'bottom-full mb-2' : 'top-full mt-2'
           }`}
         >
@@ -454,31 +612,40 @@ export function TasksView({
           </div>
           {mentionResults.length > 0 ? (
             <div className="max-h-56 overflow-y-auto">
-              {mentionResults.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="option"
-                  onClick={() => handlePickMention(item.label)}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-orbit-subtle"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {item.kind === 'file' ? (
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-orbit-teal" />
-                    ) : item.kind === 'integration' ? (
-                      <Puzzle className="h-3.5 w-3.5 shrink-0 text-orbit-purple" />
-                    ) : (
-                      <FileText className="h-3.5 w-3.5 shrink-0 text-orbit-muted" />
-                    )}
-                    <span className="truncate text-[13px] font-medium text-orbit-ink">
-                      {item.label}
+              {mentionResults.map((item, idx) => {
+                const isSelected = idx === safeMentionIdx;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseEnter={() => setActiveMentionIndex(idx)}
+                    onClick={() => handlePickMention(item.label)}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                      isSelected
+                        ? 'bg-orbit-lavender-soft ring-1 ring-orbit-teal/30'
+                        : 'hover:bg-orbit-subtle'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      {item.kind === 'file' ? (
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-orbit-teal" />
+                      ) : item.kind === 'integration' ? (
+                        <Puzzle className="h-3.5 w-3.5 shrink-0 text-orbit-purple" />
+                      ) : (
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-orbit-muted" />
+                      )}
+                      <span className="truncate max-w-[210px] text-[13px] font-medium text-orbit-ink">
+                        {item.label}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-[11px] text-orbit-muted-2">
+                      {item.subtitle}
                     </span>
-                  </div>
-                  <span className="shrink-0 text-[11px] text-orbit-muted-2">
-                    {item.subtitle}
-                  </span>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <div className="px-3 py-3 text-[12px] text-orbit-muted-2">
@@ -504,9 +671,31 @@ export function TasksView({
           value={promptValue}
           onChange={(e) => handlePromptTextChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape' && mentionQuery !== null) {
-              setMentionQuery(null);
-              return;
+            if (mentionQuery !== null) {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setMentionQuery(null);
+                return;
+              }
+              if (mentionResults.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setActiveMentionIndex((prev) => (prev + 1) % mentionResults.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setActiveMentionIndex(
+                    (prev) => (prev - 1 + mentionResults.length) % mentionResults.length
+                  );
+                  return;
+                }
+                if (((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') && safeMentionIdx >= 0) {
+                  e.preventDefault();
+                  handlePickMention(mentionResults[safeMentionIdx].label);
+                  return;
+                }
+              }
             }
             if (
               e.key === 'Enter' &&
@@ -519,17 +708,17 @@ export function TasksView({
           rows={compact ? 1 : 3}
           placeholder={
             isRunning
-              ? 'Send a mid-run steering instruction to redirect Orbit...'
+              ? 'Steer Orbit mid-run...'
               : canvasMode
               ? compact
-                ? 'Ask Orbit to edit, expand, or refine what is in Canvas...'
+                ? 'Ask Orbit to update Canvas...'
                 : 'Describe what you want Orbit to create directly in Canvas...'
               : compact
-              ? 'Reply to Orbit, type @ for files or tools, or ask for Canvas...'
+              ? 'Reply or type @ for context...'
               : 'Chat with Orbit, ask a question, or type @ for files & tools...'
           }
           className={`w-full resize-none border-0 bg-transparent text-[14.5px] leading-relaxed text-orbit-ink placeholder:text-orbit-faint focus:outline-none sm:text-[15px] ${
-            compact ? 'min-h-[24px] sm:min-h-[44px]' : ''
+            compact ? 'min-h-[40px] sm:min-h-[44px]' : ''
           }`}
         />
 
@@ -583,10 +772,33 @@ export function TasksView({
           </div>
         )}
 
-        {validationError && (
-          <p role="alert" className="mt-2 text-[12.5px] font-medium text-orbit-danger">
-            {validationError}
-          </p>
+        {(validationError || isOverPromptLimit || isNearPromptLimit) && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            {validationError ? (
+              <p role="alert" className="text-[12.5px] font-medium text-orbit-danger">
+                {validationError}
+              </p>
+            ) : isOverPromptLimit ? (
+              <p role="alert" className="text-[12.5px] font-medium text-orbit-danger">
+                Prompt exceeds {MAX_TASK_PROMPT_CHARS.toLocaleString()} characters. Shorten your prompt or attach long text as a file.
+              </p>
+            ) : (
+              <span className="text-[11.5px] text-amber-600 dark:text-amber-400">
+                Approaching prompt limit — long text works best as an attached file.
+              </span>
+            )}
+            {(isNearPromptLimit || isOverPromptLimit) && (
+              <span
+                className={`ml-auto text-[11.5px] tabular-nums ${
+                  isOverPromptLimit
+                    ? 'font-semibold text-orbit-danger'
+                    : 'font-medium text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {promptValue.length.toLocaleString()} / {MAX_TASK_PROMPT_CHARS.toLocaleString()}
+              </span>
+            )}
+          </div>
         )}
       </div>
 
@@ -617,7 +829,9 @@ export function TasksView({
 
           <button
             type="button"
+            data-context-button="true"
             onClick={() => {
+              setModeMenuOpen(false);
               setMentionQuery((prev) => (prev === null ? '' : null));
               textareaRef.current?.focus();
             }}
@@ -633,10 +847,13 @@ export function TasksView({
           </button>
 
           {/* Agent Mode Selector */}
-          <div className="relative">
+          <div ref={modeMenuRef} className="relative">
             <button
               type="button"
-              onClick={() => setModeMenuOpen((prev) => !prev)}
+              onClick={() => {
+                setMentionQuery(null);
+                setModeMenuOpen((prev) => !prev);
+              }}
               aria-expanded={modeMenuOpen}
               aria-label="Select Orbit agent mode"
               className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-medium text-orbit-muted transition-colors hover:bg-orbit-subtle hover:text-orbit-ink sm:px-2.5 sm:text-[12.5px]"
@@ -679,28 +896,30 @@ export function TasksView({
             )}
           </div>
 
-          {/* Canvas Toggle Button directly in the input box */}
-          <button
-            type="button"
-            onClick={() => onToggleCanvasMode?.()}
-            aria-pressed={canvasMode}
-            title={
-              canvasMode
-                ? 'Canvas mode enabled — output will generate directly in Canvas'
-                : 'Enable Canvas mode to work directly in Canvas'
-            }
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-all sm:px-2.5 sm:text-[12.5px] ${
-              canvasMode
-                ? 'border border-orbit-purple/30 bg-orbit-lavender text-orbit-purple shadow-2xs ring-1 ring-orbit-purple/20'
-                : 'text-orbit-muted hover:bg-orbit-subtle hover:text-orbit-ink'
-            }`}
-          >
-            <Layers className={`h-3.5 w-3.5 ${canvasMode ? 'text-orbit-purple' : 'text-orbit-muted'}`} />
-            <span>Canvas</span>
-            {canvasMode && (
-              <span className="h-1.5 w-1.5 rounded-full bg-orbit-purple" />
-            )}
-          </button>
+          {/* Canvas Toggle Button in initial composer before conversation header appears */}
+          {!inConversation && (
+            <button
+              type="button"
+              onClick={() => onToggleCanvasMode?.()}
+              aria-pressed={canvasMode}
+              title={
+                canvasMode
+                  ? 'Canvas mode enabled — output will generate directly in Canvas'
+                  : 'Enable Canvas mode to work directly in Canvas'
+              }
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-all sm:px-2.5 sm:text-[12.5px] ${
+                canvasMode
+                  ? 'border border-orbit-purple/30 bg-orbit-lavender text-orbit-purple shadow-2xs ring-1 ring-orbit-purple/20'
+                  : 'text-orbit-muted hover:bg-orbit-subtle hover:text-orbit-ink'
+              }`}
+            >
+              <Layers className={`h-3.5 w-3.5 ${canvasMode ? 'text-orbit-purple' : 'text-orbit-muted'}`} />
+              <span>Canvas</span>
+              {canvasMode && (
+                <span className="h-1.5 w-1.5 rounded-full bg-orbit-purple" />
+              )}
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -763,7 +982,7 @@ export function TasksView({
         ? 'Generating in Canvas...'
         : '# Canvas Workspace\n\nCanvas is ready. Type your task prompt or instruction in the box below to generate documents, code, slides, or tables directly into Canvas.'),
     version: 1,
-    updatedAt: new Date().toISOString(),
+    updatedAt: latestAssistantMessage?.timestamp || (isRunning ? 'Generating...' : 'Ready'),
   };
 
   return (
@@ -929,6 +1148,38 @@ export function TasksView({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                {onToggleCanvasMode && (
+                  <div className="flex items-center rounded-lg border border-orbit-border bg-orbit-surface p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (canvasMode) onToggleCanvasMode();
+                      }}
+                      className={`cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                        !canvasMode
+                          ? 'bg-orbit-subtle text-orbit-ink font-semibold shadow-2xs'
+                          : 'text-orbit-muted hover:text-orbit-ink'
+                      }`}
+                    >
+                      Chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!canvasMode) onToggleCanvasMode();
+                      }}
+                      className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                        canvasMode
+                          ? 'bg-orbit-lavender text-orbit-purple font-semibold shadow-2xs'
+                          : 'text-orbit-muted hover:text-orbit-ink'
+                      }`}
+                    >
+                      <Layers className="h-3 w-3" />
+                      <span>Canvas</span>
+                    </button>
+                  </div>
+                )}
+
                 {isRunning && (
                   <>
                     <button
@@ -959,7 +1210,7 @@ export function TasksView({
                   </>
                 )}
 
-                {onShareCurrentTask && (
+                {onShareCurrentTask && !canvasMode && (
                   <button
                     type="button"
                     onClick={onShareCurrentTask}
@@ -992,6 +1243,7 @@ export function TasksView({
                     artifact={liveArtifact}
                     integrations={integrations}
                     isRevising={isRevisingArtifact}
+                    showInlineRevision={false}
                     onUpdateArtifact={onUpdateArtifact}
                     onReviseArtifact={onReviseArtifact}
                     onSaveToLibrary={onSaveArtifactToLibrary}
@@ -1017,6 +1269,7 @@ export function TasksView({
                     messages={messages}
                     artifactsById={artifactsById}
                     activeArtifact={activeArtifact}
+                    taskTitle={activeTask.title}
                     isPaused={isPaused}
                     onOpenArtifact={(artifactId) => {
                       onOpenArtifact(artifactId);

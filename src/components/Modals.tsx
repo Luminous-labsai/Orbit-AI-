@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarClock,
@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { extractEmailsFromResult, ParsedReadTestOutcome } from '../utils/emailFormatter';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import {
   ActiveWorkspaceTask,
   InlineApprovalRequest,
@@ -28,6 +29,7 @@ import {
   OrbitView,
   RecentTask,
   ScheduleItem,
+  ToastVariant,
 } from '../types/orbit';
 import {
   ComposioStatusResponse,
@@ -37,11 +39,16 @@ import {
   pickToolForIntegration,
 } from '../utils/composio';
 import { IntegrationBrandIcon, LibraryFileBadge } from './OrbitIcons';
-import { computeNextRunAt, formatNextRunLabel } from '../utils/schedulerEngine';
+import {
+  computeNextRunAt,
+  formatNextRunLabel,
+  validateScheduleCadence,
+} from '../utils/schedulerEngine';
 
 export interface IntegrationsBackendStatus {
   composioConfigured: boolean;
   composioMode?: string;
+  composioAuthenticated?: boolean;
   geminiConfigured: boolean;
   supabaseConfigured?: boolean;
   connectedToolkits: string[];
@@ -57,6 +64,8 @@ interface ModalShellProps {
 
 function ModalShell({ title, subtitle, onClose, children }: ModalShellProps) {
   useEffect(() => {
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -64,7 +73,10 @@ function ModalShell({ title, subtitle, onClose, children }: ModalShellProps) {
       }
     };
     window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      window.removeEventListener('keydown', handleEsc);
+    };
   }, [onClose]);
 
   return (
@@ -149,7 +161,7 @@ export function ReviewModal({
       subtitle={
         pendingApproval
           ? `${pendingApproval.integrationName} · ${task.title}`
-          : `${task.title} • ${task.sourcesCount} sources`
+          : `${task.title} • ${task.sourcesCount} ${task.sourcesCount === 1 ? 'source' : 'sources'}`
       }
       onClose={onClose}
     >
@@ -232,6 +244,8 @@ export function FilePreviewModal({
   onUseInTask: (file: LibraryFile) => void;
   onRemove: (id: string) => void;
 }) {
+  const [showRaw, setShowRaw] = useState(false);
+
   return (
     <ModalShell
       title={file.name}
@@ -262,13 +276,28 @@ export function FilePreviewModal({
 
       {file.content && (
         <div className="mt-4">
-          <div className="text-[12.5px] font-semibold text-orbit-ink-secondary">
-            Extracted content preview
+          <div className="flex items-center justify-between">
+            <span className="text-[12.5px] font-semibold text-orbit-ink-secondary">
+              Extracted content preview
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowRaw((prev) => !prev)}
+              className="cursor-pointer text-[11.5px] font-medium text-orbit-teal hover:underline"
+            >
+              {showRaw ? 'Formatted view' : 'Raw source'}
+            </button>
           </div>
-          <pre className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl border border-orbit-border bg-orbit-surface-soft p-3 font-mono text-[11.5px] leading-relaxed text-orbit-ink-body">
-            {file.content.slice(0, 3000)}
-            {file.content.length > 3000 ? '\n…' : ''}
-          </pre>
+          <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5 text-[12.5px] leading-relaxed text-orbit-ink-body">
+            {showRaw ? (
+              <pre className="whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed text-orbit-ink-body">
+                {file.content.slice(0, 3000)}
+                {file.content.length > 3000 ? '\n…' : ''}
+              </pre>
+            ) : (
+              <MarkdownRenderer content={file.content.slice(0, 3000)} />
+            )}
+          </div>
         </div>
       )}
 
@@ -329,7 +358,7 @@ export function IntegrationManageModal({
   composioTools?: ComposioToolSummary[];
   backendStatus?: IntegrationsBackendStatus | null;
   supabaseToken?: string | null;
-  onNotify?: (title: string, description?: string) => void;
+  onNotify?: (title: string, description?: string, variant?: ToastVariant) => void;
   onMarkConnected?: (id: string, connected: boolean, lastSynced?: string) => void;
 }) {
   const isComposio = integration.id === 'int-composio';
@@ -341,6 +370,8 @@ export function IntegrationManageModal({
     backendStatus?.composioConfigured ?? composioStatus?.configured
   );
   const geminiConfigured = Boolean(backendStatus?.geminiConfigured);
+  const readMissingBackend = isWebSearch ? !geminiConfigured : !composioConfigured;
+  const writeMissingBackend = !composioConfigured;
   const liveToolkitConnected = Boolean(
     toolkit &&
       backendStatus?.connectedToolkits?.some(
@@ -463,7 +494,9 @@ export function IntegrationManageModal({
         result?: unknown;
       } | null;
       if (!res.ok || !data?.ok) {
-        setReadError(data?.error || `Read failed (HTTP ${res.status}).`);
+        const msg = data?.error || `Read failed (HTTP ${res.status}).`;
+        setReadError(msg);
+        onNotify?.(`${integration.name} read failed`, msg, 'error');
         return;
       }
       const outcome = extractEmailsFromResult(data.result);
@@ -480,6 +513,13 @@ export function IntegrationManageModal({
           answer: string;
           sources?: Array<{ title?: string; url?: string }>;
         };
+        if (!resObj.answer.trim()) {
+          const emptyMsg =
+            'Live web search returned an empty answer. Please try a different query.';
+          setReadError(emptyMsg);
+          onNotify?.('Web search returned no answer', emptyMsg, 'error');
+          return;
+        }
         setReadWebResult({
           answer: resObj.answer,
           sources: Array.isArray(resObj.sources)
@@ -488,12 +528,20 @@ export function IntegrationManageModal({
                 .map((s) => ({ title: s.title || s.url, url: s.url }))
             : [],
         });
+      } else if (isWebSearch) {
+        const emptyMsg =
+          'Live web search returned an unexpected empty payload. Please try again.';
+        setReadError(emptyMsg);
+        onNotify?.('Web search failed', emptyMsg, 'error');
+        return;
       }
 
       setReadResult(JSON.stringify(data.result, null, 2));
-      onNotify?.(`${integration.name} read succeeded`);
+      onNotify?.(`${integration.name} read succeeded`, undefined, 'success');
     } catch {
-      setReadError('Unable to reach server for read action.');
+      const errMsg = 'Unable to reach server for read action.';
+      setReadError(errMsg);
+      onNotify?.(`${integration.name} read failed`, errMsg, 'error');
     } finally {
       setReadLoading(false);
     }
@@ -529,14 +577,18 @@ export function IntegrationManageModal({
         result?: unknown;
       } | null;
       if (!res.ok || !data?.ok) {
-        setWriteError(data?.error || `Write failed (HTTP ${res.status}).`);
+        const msg = data?.error || `Write failed (HTTP ${res.status}).`;
+        setWriteError(msg);
+        onNotify?.(`${integration.name} write failed`, msg, 'error');
         return;
       }
       setWriteResult(JSON.stringify(data.result, null, 2));
       setWriteConfirmed(false);
-      onNotify?.(`${integration.name} write executed`);
+      onNotify?.(`${integration.name} write executed`, undefined, 'success');
     } catch {
-      setWriteError('Unable to reach server for write action.');
+      const errMsg = 'Unable to reach server for write action.';
+      setWriteError(errMsg);
+      onNotify?.(`${integration.name} write failed`, errMsg, 'error');
     } finally {
       setWriteLoading(false);
     }
@@ -567,7 +619,7 @@ export function IntegrationManageModal({
         <span
           className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
             (isWebSearch && geminiConfigured) ||
-            (isComposio && composioConfigured) ||
+            (isComposio && composioConfigured && (backendStatus?.composioAuthenticated ?? true)) ||
             liveToolkitConnected
               ? 'bg-orbit-teal-soft text-orbit-teal'
               : 'bg-orbit-pill text-orbit-muted'
@@ -578,12 +630,12 @@ export function IntegrationManageModal({
               ? 'Live Gemini Search'
               : 'Setup needed'
             : isComposio
-            ? composioConfigured
+            ? composioConfigured && (backendStatus?.composioAuthenticated ?? true)
               ? 'Live Server Proxy'
               : 'Setup needed'
             : liveToolkitConnected
             ? 'Live OAuth Active'
-            : composioConfigured
+            : composioConfigured && (backendStatus?.composioAuthenticated ?? true)
             ? 'Ready to Authorize'
             : 'Requires COMPOSIO_API_KEY'}
         </span>
@@ -653,9 +705,14 @@ export function IntegrationManageModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={connecting}
+              disabled={connecting || !composioConfigured}
+              title={
+                !composioConfigured
+                  ? 'Requires COMPOSIO_API_KEY on the server before starting OAuth'
+                  : undefined
+              }
               onClick={handleAuthorizeOAuth}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-orbit-teal-strong bg-orbit-teal-soft px-3.5 py-2 text-[12.5px] font-medium text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:opacity-60"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-orbit-teal-strong bg-orbit-teal-soft px-3.5 py-2 text-[12.5px] font-medium text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
             >
               {connecting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -676,6 +733,11 @@ export function IntegrationManageModal({
               </a>
             )}
           </div>
+          {!composioConfigured && (
+            <p className="text-[11.5px] text-orbit-muted">
+              Set <code className="font-mono text-orbit-ink">COMPOSIO_API_KEY</code> on the server to enable OAuth authorization.
+            </p>
+          )}
           {connectMessage && (
             <p className="rounded-lg bg-orbit-teal-soft px-3 py-2 text-[12px] text-orbit-teal">
               {connectMessage}
@@ -692,9 +754,24 @@ export function IntegrationManageModal({
 
       {/* Live Read & Write Tester */}
       <div className="mt-4 space-y-3 rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5">
-        <div className="text-[12.5px] font-semibold text-orbit-ink">
-          Live Read & Write Tester
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[12.5px] font-semibold text-orbit-ink">
+            Live Read & Write Tester
+          </span>
+          {readMissingBackend && (
+            <span className="rounded-full bg-orbit-pill px-2 py-0.5 text-[10.5px] font-medium text-orbit-muted">
+              {isWebSearch ? 'Requires GEMINI_API_KEY' : 'Requires COMPOSIO_API_KEY'}
+            </span>
+          )}
         </div>
+
+        {readMissingBackend && (
+          <p className="rounded-lg border border-orbit-border bg-orbit-surface px-3 py-2 text-[12px] text-orbit-muted">
+            {isWebSearch
+              ? 'Add GEMINI_API_KEY on the server to run live Google Search grounding checks.'
+              : 'Configure COMPOSIO_API_KEY on the server to run live connector read and write actions.'}
+          </p>
+        )}
 
         {/* Read test */}
         <div className="space-y-2">
@@ -713,9 +790,16 @@ export function IntegrationManageModal({
             />
             <button
               type="button"
-              disabled={readLoading}
+              disabled={readLoading || readMissingBackend}
+              title={
+                readMissingBackend
+                  ? isWebSearch
+                    ? 'Configure GEMINI_API_KEY on the server to search web'
+                    : 'Configure COMPOSIO_API_KEY on the server to run read tests'
+                  : undefined
+              }
               onClick={handleRunRead}
-              className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-orbit-border-strong bg-orbit-surface px-3.5 py-1.5 text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar disabled:opacity-60"
+              className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-orbit-border-strong bg-orbit-surface px-3.5 py-1.5 text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar disabled:cursor-not-allowed disabled:opacity-50"
             >
               {readLoading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -896,9 +980,14 @@ export function IntegrationManageModal({
             <div className="flex justify-end">
               <button
                 type="button"
-                disabled={writeLoading}
+                disabled={writeLoading || writeMissingBackend}
+                title={
+                  writeMissingBackend
+                    ? 'Configure COMPOSIO_API_KEY on the server to run write actions'
+                    : undefined
+                }
                 onClick={handleRunWrite}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-3.5 py-1.5 text-[12.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover disabled:opacity-60"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-3.5 py-1.5 text-[12.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {writeLoading ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -967,20 +1056,26 @@ export function IntegrationManageModal({
             </button>
             <button
               type="button"
+              disabled={(!isComposio && !isWebSearch && !composioConfigured) || (isWebSearch && !geminiConfigured)}
               onClick={() => {
                 if (isComposio) {
                   onSyncNow(integration);
+                  onClose();
+                } else if (isWebSearch) {
+                  onToggle(integration.id);
                   onClose();
                 } else {
                   void handleAuthorizeOAuth();
                 }
               }}
-              className="cursor-pointer rounded-xl bg-orbit-teal-strong px-5 py-2 text-[13px] font-medium text-white hover:bg-orbit-teal-strong-hover"
+              className="cursor-pointer rounded-xl bg-orbit-teal-strong px-5 py-2 text-[13px] font-medium text-white hover:bg-orbit-teal-strong-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isComposio
                 ? composioConfigured
                   ? 'Verify & Sync Composio'
                   : 'Check Server Connection'
+                : isWebSearch
+                ? 'Enable Web search'
                 : 'Authorize & Connect'}
             </button>
           </>
@@ -1012,8 +1107,11 @@ export function CreateScheduleModal({
   const [prompt, setPrompt] = useState(initialPrompt);
   const [error, setError] = useState<string | null>(null);
 
-  const previewDate = computeNextRunAt(cadence.trim());
-  const previewLabel = formatNextRunLabel(previewDate, cadence.trim() || 'Every Monday, 9:00 AM');
+  const cadenceCheck = validateScheduleCadence(cadence);
+  const previewDate = cadenceCheck.valid ? computeNextRunAt(cadence.trim()) : null;
+  const previewLabel = cadenceCheck.valid
+    ? formatNextRunLabel(previewDate, cadence.trim() || 'Every Monday, 9:00 AM')
+    : 'Invalid cadence';
   const cadencePresets = [
     'Every 1 minute',
     'Every 15 minutes',
@@ -1027,6 +1125,11 @@ export function CreateScheduleModal({
     e.preventDefault();
     if (!title.trim() || !cadence.trim()) {
       setError('Please enter both a schedule name and cadence.');
+      return;
+    }
+    const validation = validateScheduleCadence(cadence);
+    if (!validation.valid) {
+      setError(validation.reason || 'Please enter a valid schedule cadence.');
       return;
     }
     onCreate(title, cadence, iconType, prompt);
@@ -1061,14 +1164,23 @@ export function CreateScheduleModal({
             <label className="block text-[13px] font-medium text-orbit-ink-secondary">
               Cadence
             </label>
-            <span className="rounded-full bg-orbit-pill px-2.5 py-0.5 text-[11px] font-medium text-orbit-teal tabular-nums">
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums ${
+                cadenceCheck.valid
+                  ? 'bg-orbit-pill text-orbit-teal'
+                  : 'bg-orbit-danger-soft text-orbit-danger'
+              }`}
+            >
               {previewLabel}
             </span>
           </div>
           <input
             type="text"
             value={cadence}
-            onChange={(e) => setCadence(e.target.value)}
+            onChange={(e) => {
+              setCadence(e.target.value);
+              if (error) setError(null);
+            }}
             placeholder="e.g., Every 5 minutes or Every Monday, 9:00 AM"
             className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
           />
@@ -1077,7 +1189,10 @@ export function CreateScheduleModal({
               <button
                 key={preset}
                 type="button"
-                onClick={() => setCadence(preset)}
+                onClick={() => {
+                  setCadence(preset);
+                  if (error) setError(null);
+                }}
                 className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
                   cadence.trim().toLowerCase() === preset.toLowerCase()
                     ? 'border-orbit-teal-border bg-orbit-teal-soft text-orbit-teal'
@@ -1251,11 +1366,16 @@ export function RequestIntegrationModal({
   onClose: () => void;
 }) {
   const [toolName, setToolName] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!toolName.trim()) return;
+    if (!toolName.trim()) {
+      setError('Enter a tool or service name before submitting.');
+      return;
+    }
+    setError(null);
     setSubmitted(true);
   };
 
@@ -1269,7 +1389,7 @@ export function RequestIntegrationModal({
         <div className="space-y-4">
           <div className="flex items-center gap-2.5 rounded-xl bg-orbit-teal-soft p-4 text-[13.5px] font-medium text-orbit-teal">
             <Check className="h-4 w-4 shrink-0" />
-            <span>Request received for {toolName}. Thanks for your input.</span>
+            <span>Request received for {toolName.trim()}. Thanks for your input.</span>
           </div>
           <div className="flex justify-end">
             <button
@@ -1282,20 +1402,31 @@ export function RequestIntegrationModal({
           </div>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <div>
-            <label className="block text-[13px] font-medium text-orbit-ink-secondary">
+            <label
+              htmlFor="request-integration-name"
+              className="block text-[13px] font-medium text-orbit-ink-secondary"
+            >
               Tool or service name
             </label>
             <input
+              id="request-integration-name"
               type="text"
-              required
               value={toolName}
-              onChange={(e) => setToolName(e.target.value)}
+              onChange={(e) => {
+                setToolName(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder="e.g., Linear, Jira, Figma, Confluence"
               className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] text-orbit-ink placeholder:text-orbit-faint focus:border-orbit-teal focus:outline-none"
             />
           </div>
+          {error && (
+            <p role="alert" className="text-xs font-medium text-orbit-danger">
+              {error}
+            </p>
+          )}
           <div className="flex justify-end gap-2.5">
             <button
               type="button"
@@ -1433,7 +1564,7 @@ export function AllTasksModal({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Completed' | 'In progress'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Completed' | 'In progress' | 'Stopped'>('All');
 
   const filtered = tasks.filter((t) => {
     const matchesStatus = statusFilter === 'All' || t.status === statusFilter;
@@ -1465,7 +1596,7 @@ export function AllTasksModal({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['All', 'Completed', 'In progress'] as const).map((status) => (
+          {(['All', 'Completed', 'In progress', 'Stopped'] as const).map((status) => (
             <button
               key={status}
               type="button"
@@ -1550,6 +1681,24 @@ export function CommandPaletteModal({
   onOpenCreateSchedule: () => void;
 }) {
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [onClose]);
 
   const items: Array<{
     id: string;
@@ -1625,6 +1774,35 @@ export function CommandPaletteModal({
       item.hint.toLowerCase().includes(query.trim().toLowerCase())
   );
 
+  const safeActiveIndex =
+    filtered.length > 0 ? Math.min(Math.max(0, activeIndex), filtered.length - 1) : -1;
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (safeActiveIndex >= 0) {
+      itemRefs.current[safeActiveIndex]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [safeActiveIndex]);
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (filtered.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % filtered.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+    } else if (e.key === 'Enter' && safeActiveIndex >= 0) {
+      e.preventDefault();
+      const chosen = filtered[safeActiveIndex];
+      chosen.action();
+      onClose();
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -1642,8 +1820,14 @@ export function CommandPaletteModal({
           <input
             autoFocus
             type="text"
+            aria-label="Search commands, tasks, or library files"
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={
+              safeActiveIndex >= 0 ? `cmd-option-${filtered[safeActiveIndex].id}` : undefined
+            }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleInputKeyDown}
             placeholder="Search sections, recent tasks, or library files..."
             className="w-full bg-transparent text-[14px] text-orbit-ink placeholder:text-orbit-subtle-ink focus:outline-none"
           />
@@ -1656,21 +1840,42 @@ export function CommandPaletteModal({
           </button>
         </div>
 
-        <div className="max-h-[340px] overflow-y-auto p-2">
-          {filtered.map((item) => {
+        <div
+          id="command-palette-listbox"
+          role="listbox"
+          aria-label="Command results"
+          className="max-h-[340px] overflow-y-auto p-2"
+        >
+          {filtered.map((item, idx) => {
             const Icon = item.icon;
+            const isSelected = idx === safeActiveIndex;
             return (
               <button
                 key={item.id}
+                id={`cmd-option-${item.id}`}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 type="button"
+                role="option"
+                aria-selected={isSelected}
+                onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => {
                   item.action();
                   onClose();
                 }}
-                className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-orbit-sidebar"
+                className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-left transition-colors ${
+                  isSelected
+                    ? 'bg-orbit-lavender-soft ring-1 ring-orbit-teal/30'
+                    : 'hover:bg-orbit-sidebar'
+                }`}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0 text-orbit-muted" />
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      isSelected ? 'text-orbit-teal' : 'text-orbit-muted'
+                    }`}
+                  />
                   <span className="truncate text-[13.5px] font-medium text-orbit-ink">
                     {item.label}
                   </span>
@@ -1689,6 +1894,45 @@ export function CommandPaletteModal({
         </div>
       </div>
     </div>
+  );
+}
+
+export function ResetWorkspaceModal({
+  onClose,
+  onConfirm,
+}: {
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <ModalShell
+      title="Reset local workspace?"
+      subtitle="This restores starter tasks, schedules, automations, Library files, and preferences in this browser."
+      onClose={onClose}
+    >
+      <div className="rounded-xl border border-orbit-danger-border bg-orbit-danger-soft px-3.5 py-3 text-[13px] text-orbit-ink-secondary">
+        Any unsaved browser-local tasks, custom schedules, or uploaded local files will be cleared. Connected server records are unaffected unless synced later.
+      </div>
+      <div className="mt-5 flex items-center justify-end gap-2.5">
+        <button
+          type="button"
+          onClick={onClose}
+          className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-4 py-2 text-[13.5px] font-medium text-orbit-ink hover:bg-orbit-sidebar"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onConfirm();
+            onClose();
+          }}
+          className="cursor-pointer rounded-xl bg-orbit-danger px-4 py-2 text-[13.5px] font-medium text-white transition-opacity hover:opacity-90"
+        >
+          Reset workspace
+        </button>
+      </div>
+    </ModalShell>
   );
 }
 

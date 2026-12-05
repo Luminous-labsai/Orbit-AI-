@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Check,
@@ -58,6 +58,12 @@ interface SettingsViewProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onSupabaseSignOut?: () => Promise<void>;
   onSupabaseSyncNow?: () => Promise<void>;
+  onFlushSettings?: (overrides?: {
+    privacy?: PrivacySettings;
+    profile?: ProfileSettings;
+    preferences?: PreferenceSettings;
+    notifications?: NotificationSettings;
+  }) => Promise<void>;
 }
 
 const SETTINGS_TABS: Array<{
@@ -90,8 +96,14 @@ export function SettingsView({
   onSupabaseSignUp,
   onSupabaseSignOut,
   onSupabaseSyncNow,
+  onFlushSettings,
 }: SettingsViewProps) {
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [draftProfile, setDraftProfile] = useState<ProfileSettings>(profile);
+  const tabButtonRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
@@ -101,6 +113,72 @@ export function SettingsView({
     text: string;
   } | null>(null);
   const isDark = preferences.theme === 'dark';
+
+  useEffect(() => {
+    setDraftProfile(profile);
+  }, [profile]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSave = async (
+    label: string,
+    overrides?: {
+      privacy?: PrivacySettings;
+      profile?: ProfileSettings;
+      preferences?: PreferenceSettings;
+      notifications?: NotificationSettings;
+    }
+  ) => {
+    if (savingSettings) return;
+    setSavingSettings(true);
+    setSavedMessage(null);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    try {
+      await onFlushSettings?.(
+        overrides ?? {
+          privacy,
+          profile,
+          preferences,
+          notifications,
+        }
+      );
+      setSavedMessage(label);
+      saveTimerRef.current = window.setTimeout(() => setSavedMessage(null), 2600);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    if (!draftProfile.fullName.trim()) {
+      setProfileError('Full name cannot be empty.');
+      return;
+    }
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(draftProfile.email.trim())) {
+      setProfileError('Please enter a valid workspace email address.');
+      return;
+    }
+    setProfileError(null);
+    const committed: ProfileSettings = {
+      ...draftProfile,
+      fullName: draftProfile.fullName.trim(),
+      email: draftProfile.email.trim(),
+      role: draftProfile.role.trim(),
+      timezone: draftProfile.timezone.trim(),
+    };
+    setDraftProfile(committed);
+    onUpdateProfile(committed);
+    await handleSave('Profile updated', { profile: committed });
+  };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,11 +214,6 @@ export function SettingsView({
     } finally {
       setAuthBusy(false);
     }
-  };
-
-  const handleSave = (label: string) => {
-    setSavedMessage(label);
-    window.setTimeout(() => setSavedMessage(null), 2600);
   };
 
   const handleToggleTheme = () => {
@@ -184,6 +257,29 @@ export function SettingsView({
           role="tablist"
           aria-label="Settings sections"
           className="mt-7 flex flex-wrap items-center gap-2"
+          onKeyDown={(e) => {
+            const ids = SETTINGS_TABS.map((t) => t.id);
+            const currentIndex = ids.indexOf(activeTab);
+            let nextId: SettingsTab | null = null;
+            if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              nextId = ids[(currentIndex + 1) % ids.length];
+            } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              nextId = ids[(currentIndex - 1 + ids.length) % ids.length];
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              nextId = ids[0];
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              nextId = ids[ids.length - 1];
+            }
+            if (nextId) {
+              setSavedMessage(null);
+              onSelectTab(nextId);
+              tabButtonRefs.current[nextId]?.focus();
+            }
+          }}
         >
           {SETTINGS_TABS.map((tab) => {
             const Icon = tab.icon;
@@ -191,8 +287,12 @@ export function SettingsView({
             return (
               <button
                 key={tab.id}
+                ref={(el) => {
+                  tabButtonRefs.current[tab.id] = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={isActive ? 0 : -1}
                 aria-selected={isActive}
                 onClick={() => {
                   setSavedMessage(null);
@@ -332,10 +432,12 @@ export function SettingsView({
               </div>
               <button
                 type="button"
-                onClick={() => handleSave('Privacy preferences saved')}
-                className="cursor-pointer rounded-full bg-orbit-cta px-6 py-2.5 text-[13.5px] font-medium text-orbit-cta-text shadow-xs transition-colors hover:bg-orbit-cta-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink focus-visible:ring-offset-2 focus-visible:ring-offset-orbit-surface"
+                disabled={savingSettings}
+                onClick={() => void handleSave('Privacy preferences saved', { privacy })}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-orbit-cta px-6 py-2.5 text-[13.5px] font-medium text-orbit-cta-text shadow-xs transition-colors hover:bg-orbit-cta-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink focus-visible:ring-offset-2 focus-visible:ring-offset-orbit-surface disabled:opacity-60"
               >
-                Save changes
+                {savingSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{savingSettings ? 'Saving...' : 'Save changes'}</span>
               </button>
             </div>
           </div>
@@ -346,7 +448,7 @@ export function SettingsView({
             <div className="rounded-2xl border border-orbit-border bg-orbit-surface p-4 shadow-xs sm:p-7">
               <div className="flex items-center gap-4 border-b border-orbit-border-subtle pb-6">
                 <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#64748B] text-[15px] font-semibold text-white">
-                  {getProfileInitials(profile.fullName)}
+                  {getProfileInitials(draftProfile.fullName)}
                 </div>
                 <div>
                   <h2 className="text-[18px] font-semibold text-orbit-ink">
@@ -365,10 +467,12 @@ export function SettingsView({
                   </label>
                   <input
                     type="text"
-                    value={profile.fullName}
-                    onChange={(e) =>
-                      onUpdateProfile({ ...profile, fullName: e.target.value })
-                    }
+                    value={draftProfile.fullName}
+                    onChange={(e) => {
+                      setProfileError(null);
+                      setSavedMessage(null);
+                      setDraftProfile((prev) => ({ ...prev, fullName: e.target.value }));
+                    }}
                     className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[14px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
                   />
                 </div>
@@ -378,10 +482,12 @@ export function SettingsView({
                   </label>
                   <input
                     type="email"
-                    value={profile.email}
-                    onChange={(e) =>
-                      onUpdateProfile({ ...profile, email: e.target.value })
-                    }
+                    value={draftProfile.email}
+                    onChange={(e) => {
+                      setProfileError(null);
+                      setSavedMessage(null);
+                      setDraftProfile((prev) => ({ ...prev, email: e.target.value }));
+                    }}
                     className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[14px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
                   />
                 </div>
@@ -391,10 +497,11 @@ export function SettingsView({
                   </label>
                   <input
                     type="text"
-                    value={profile.role}
-                    onChange={(e) =>
-                      onUpdateProfile({ ...profile, role: e.target.value })
-                    }
+                    value={draftProfile.role}
+                    onChange={(e) => {
+                      setSavedMessage(null);
+                      setDraftProfile((prev) => ({ ...prev, role: e.target.value }));
+                    }}
                     className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[14px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
                   />
                 </div>
@@ -404,17 +511,23 @@ export function SettingsView({
                   </label>
                   <input
                     type="text"
-                    value={profile.timezone}
-                    onChange={(e) =>
-                      onUpdateProfile({ ...profile, timezone: e.target.value })
-                    }
+                    value={draftProfile.timezone}
+                    onChange={(e) => {
+                      setSavedMessage(null);
+                      setDraftProfile((prev) => ({ ...prev, timezone: e.target.value }));
+                    }}
                     className="mt-1.5 w-full rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[14px] text-orbit-ink focus:border-orbit-teal focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="mt-6 flex items-center justify-between border-t border-orbit-border-subtle pt-5">
-                <div>
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-orbit-border-subtle pt-5">
+                <div className="flex items-center gap-2">
+                  {profileError && (
+                    <span className="text-[13px] font-medium text-orbit-danger">
+                      {profileError}
+                    </span>
+                  )}
                   {savedMessage && (
                     <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-orbit-teal">
                       <Check className="h-4 w-4" />
@@ -424,10 +537,12 @@ export function SettingsView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleSave('Profile updated')}
-                  className="cursor-pointer rounded-full bg-orbit-cta px-6 py-2.5 text-[13.5px] font-medium text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover"
+                  disabled={savingSettings}
+                  onClick={() => void handleSaveProfile()}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-orbit-cta px-6 py-2.5 text-[13.5px] font-medium text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover disabled:opacity-60"
                 >
-                  Save changes
+                  {savingSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{savingSettings ? 'Saving...' : 'Save changes'}</span>
                 </button>
               </div>
             </div>
@@ -756,10 +871,12 @@ export function SettingsView({
               </div>
               <button
                 type="button"
-                onClick={() => handleSave('Preferences saved')}
-                className="cursor-pointer rounded-full bg-orbit-cta px-6 py-2.5 text-[13.5px] font-medium text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover"
+                disabled={savingSettings}
+                onClick={() => void handleSave('Preferences saved', { preferences })}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-orbit-cta px-6 py-2.5 text-[13.5px] font-medium text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover disabled:opacity-60"
               >
-                Save changes
+                {savingSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{savingSettings ? 'Saving...' : 'Save changes'}</span>
               </button>
             </div>
           </div>
@@ -850,10 +967,14 @@ export function SettingsView({
               </div>
               <button
                 type="button"
-                onClick={() => handleSave('Notification settings saved')}
-                className="cursor-pointer rounded-full bg-orbit-cta px-6 py-2.5 text-[13.5px] font-medium text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover"
+                disabled={savingSettings}
+                onClick={() =>
+                  void handleSave('Notification settings saved', { notifications })
+                }
+                className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-orbit-cta px-6 py-2.5 text-[13.5px] font-medium text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover disabled:opacity-60"
               >
-                Save changes
+                {savingSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{savingSettings ? 'Saving...' : 'Save changes'}</span>
               </button>
             </div>
           </div>

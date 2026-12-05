@@ -868,3 +868,17 @@ export async function syncSchedulerRecordsForUser(
     return false;
   }
 }
+
+export async function clearRunHistoryForUser(userId: string): Promise<boolean> {
+  const client = getSupabaseAdminClient();
+  if (!client) return false;
+  await ensureSupabaseSchema().catch(() => false);
+
+  try {
+    const { error } = await client.from('orbit_run_history').delete().eq('user_id', userId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+

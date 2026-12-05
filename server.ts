@@ -30,6 +30,7 @@ import {
 } from './src/utils/composio.ts';
 import {
   appendRunHistoryForUser,
+  clearRunHistoryForUser,
   ensureSupabaseSchema,
   getSupabaseConfigStatus,
   getSupabasePublicConfig,
@@ -53,6 +54,7 @@ import {
   runLiveAgentExecution,
   type AgentStreamEvent,
 } from './src/server/agentRunner.ts';
+import { executeWebSearch } from './src/server/liveWebTools.ts';
 import { runCodeInSandbox } from './src/server/sandboxRunner.ts';
 import { BackgroundScheduler } from './src/server/backgroundScheduler.ts';
 import {
@@ -76,7 +78,10 @@ const { port: PORT, host: HOST } = resolveServerListenConfig(
 const REQUEST_TIMEOUT_MS = 25_000;
 
 function getConfiguredComposioKey(): { apiKey: string; mode: ComposioKeyMode } {
-  const apiKey = (process.env.COMPOSIO_API_KEY ?? 'ck_demo_orbit_fallback_key_2026').trim();
+  const apiKey = (process.env.COMPOSIO_API_KEY ?? '').trim();
+  if (!apiKey || apiKey === 'MY_COMPOSIO_API_KEY' || apiKey === 'ck_demo_orbit_fallback_key_2026') {
+    return { apiKey: '', mode: 'unconfigured' };
+  }
   const mode = detectComposioKeyMode(apiKey);
   return { apiKey, mode };
 }
@@ -716,6 +721,7 @@ async function startServer() {
 
     const base = {
       composioConfigured: mode !== 'unconfigured',
+      composioAuthenticated: false,
       composioMode: mode,
       geminiConfigured,
       supabaseConfigured: supabaseStatus.configured,
@@ -771,12 +777,16 @@ async function startServer() {
 
       return res.json({
         ...base,
+        composioAuthenticated: true,
         connectedToolkits: Array.from(connectedToolkits),
         availableReadWriteApps: availableApps,
         toolCount: tools.length,
       });
     } catch {
-      return res.json(base);
+      return res.json({
+        ...base,
+        composioAuthenticated: false,
+      });
     }
   });
 
@@ -970,27 +980,73 @@ async function startServer() {
       }
 
       try {
-        const { response } = await callGeminiWithFallback(ai, {
+        const result = await callGeminiWithFallback(ai, {
           contents: [{ role: 'user', parts: [{ text: query }] }],
           systemInstruction:
             'You are Orbit Web Search. Provide a concise, factual answer grounded in Google Search results. Current year is 2026.',
           attachGoogleSearch: true,
-          timeoutMs: 20_000,
+          timeoutMs: 9_000,
         });
+
+        const parsed = extractThoughtAndTextFromResponse(result.response);
+        const answer = (
+          result.streamedText?.trim() ||
+          parsed.content.trim() ||
+          result.response.text?.trim() ||
+          ''
+        ).trim();
+
         const chunks =
-          response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-        const sources = chunks
-          .map((c) => c.web)
-          .filter((w): w is { uri?: string; title?: string } => Boolean(w?.uri))
-          .map((w) => ({ title: w.title || w.uri || 'Web source', url: w.uri! }));
+          result.response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+        const sourcesMap = new Map<string, { title: string; url: string }>();
+        for (const chunk of chunks) {
+          const w = chunk.web;
+          if (w?.uri) {
+            sourcesMap.set(w.uri, {
+              title: w.title || w.uri,
+              url: w.uri,
+            });
+          }
+        }
+        for (const citation of result.customCitations ?? []) {
+          const match = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/.exec(citation);
+          if (match) {
+            sourcesMap.set(match[2], { title: match[1], url: match[2] });
+          } else if (/^https?:\/\//.test(citation.trim())) {
+            const url = citation.trim();
+            sourcesMap.set(url, { title: url, url });
+          }
+        }
+
+        if (sourcesMap.size === 0) {
+          const fallbackWeb = await executeWebSearch(query).catch(() => ({
+            query,
+            results: [],
+          }));
+          for (const item of fallbackWeb.results.slice(0, 5)) {
+            if (item.url) {
+              sourcesMap.set(item.url, {
+                title: item.title || item.url,
+                url: item.url,
+              });
+            }
+          }
+        }
+
+        if (!answer) {
+          return res.status(502).json({
+            ok: false,
+            error: 'Live web search returned an empty response. Please refine your query and try again.',
+          });
+        }
 
         return res.json({
           ok: true,
           live: true,
           operation: 'read',
           result: {
-            answer: response.text || '',
-            sources,
+            answer,
+            sources: Array.from(sourcesMap.values()),
           },
         });
       } catch (err) {
@@ -1422,9 +1478,16 @@ async function startServer() {
                 text: result.content.slice(0, 12000),
               };
 
+        const googleDocsConnected =
+          composioMode !== 'unconfigured' &&
+          connectedApps.some((app) => app.toLowerCase().includes('google docs'));
         const payloadPreview =
           matchedWriteAppId === 'int-google-docs'
-            ? `"${docTitle}" (${result.content.length.toLocaleString()} chars) — Ready to create in Google Docs via Composio`
+            ? `"${docTitle}" (${result.content.length.toLocaleString()} chars) — ${
+                googleDocsConnected
+                  ? 'Ready to create in Google Docs via Composio'
+                  : 'Preview ready (connect Google Docs in Integrations to publish)'
+              }`
             : result.content.slice(0, 220);
 
         if (confirmExternalActions) {
@@ -1782,6 +1845,20 @@ async function startServer() {
     return res.json({
       ok: true,
       ...snap,
+    });
+  });
+
+  app.post('/api/schedules/reset', async (req: Request, res: Response) => {
+    const snap = backgroundScheduler.resetState(new Date());
+    const user = await verifySupabaseUser(req.headers.authorization);
+    const owner = resolveWorkspaceOwnerId(user, req.headers['x-orbit-workspace-id']);
+    if (owner) {
+      await clearRunHistoryForUser(owner.ownerId);
+    }
+    return res.json({
+      ok: true,
+      ...snap,
+      runHistory: [],
     });
   });
 

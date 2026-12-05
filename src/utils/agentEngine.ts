@@ -170,7 +170,13 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       paraLines.push(cur);
       i++;
     }
-    blocks.push({ type: 'paragraph', text: paraLines.join(' ') });
+    const hasMetadata =
+      paraLines.length > 1 &&
+      paraLines.every((l) => /^[A-Za-z0-9 _-]{1,30}:\s/.test(l));
+    blocks.push({
+      type: 'paragraph',
+      text: paraLines.join(hasMetadata ? '\n' : ' '),
+    });
   }
 
   return blocks;
@@ -229,7 +235,8 @@ export function buildContextMentions(
   files: LibraryFile[],
   integrations: IntegrationItem[],
   recentTasks: RecentTask[],
-  query: string
+  query: string,
+  excludeTaskId?: string | null
 ): ContextMention[] {
   const all: ContextMention[] = [
     ...files.map((f) => ({
@@ -246,12 +253,15 @@ export function buildContextMentions(
         kind: 'integration' as const,
         subtitle: i.category,
       })),
-    ...recentTasks.slice(0, 4).map((t) => ({
-      id: `mention-task-${t.id}`,
-      label: t.title,
-      kind: 'task' as const,
-      subtitle: `Task · ${t.updatedAt}`,
-    })),
+    ...recentTasks
+      .filter((t) => !excludeTaskId || t.id !== excludeTaskId)
+      .slice(0, 4)
+      .map((t) => ({
+        id: `mention-task-${t.id}`,
+        label: t.title,
+        kind: 'task' as const,
+        subtitle: `Task · ${t.updatedAt}`,
+      })),
   ];
 
   const q = query.trim().toLowerCase();

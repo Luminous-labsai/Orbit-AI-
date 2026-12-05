@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Check,
@@ -56,6 +56,48 @@ export function TopBar({
 }: TopBarProps) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const notificationsRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setNotificationsOpen(false);
+    setAccountMenuOpen(false);
+  }, [activeView, activeTabId]);
+
+  useEffect(() => {
+    if (!notificationsOpen && !accountMenuOpen) return;
+
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (
+        notificationsOpen &&
+        notificationsRef.current &&
+        !notificationsRef.current.contains(e.target as Node)
+      ) {
+        setNotificationsOpen(false);
+      }
+      if (
+        accountMenuOpen &&
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(e.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setNotificationsOpen(false);
+        setAccountMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [notificationsOpen, accountMenuOpen]);
 
   const unreadCount = notifications.filter((n) => n.unread).length;
   const displayName = profile.fullName.trim() || 'Workspace member';
@@ -81,7 +123,7 @@ export function TopBar({
             return (
               <div
                 key={tab.id}
-                className={`group flex h-[40px] max-w-[104px] shrink-0 items-center gap-1 rounded-t-xl border border-b-0 px-2 text-[12.5px] font-medium transition-colors sm:max-w-[180px] sm:gap-2 sm:px-3.5 sm:text-[13.5px] ${
+                className={`group flex h-[40px] min-w-[116px] max-w-[160px] shrink-0 items-center gap-1.5 overflow-hidden rounded-t-xl border border-b-0 px-2.5 text-[12.5px] font-medium transition-colors sm:min-w-0 sm:max-w-[180px] sm:gap-2 sm:px-3.5 sm:text-[13.5px] ${
                   isActive
                     ? 'border-orbit-border-soft bg-orbit-canvas text-orbit-ink shadow-[0_-1px_2px_rgba(0,0,0,0.02)]'
                     : 'border-transparent bg-transparent text-orbit-muted-2 hover:bg-orbit-hover-soft'
@@ -90,12 +132,12 @@ export function TopBar({
                 <button
                   type="button"
                   onClick={() => onSelectTab(tab.id)}
-                  className="flex min-w-0 cursor-pointer items-center gap-1.5 whitespace-nowrap focus-visible:outline-none sm:gap-2"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden whitespace-nowrap focus-visible:outline-none sm:gap-2"
                 >
                   <OrbitLogo size={16} />
                   <span className="truncate">{tab.title}</span>
                 </button>
-                {(tabs.length > 1 || activeView === 'library') && (
+                {tabs.length > 1 && (
                   <button
                     type="button"
                     aria-label={`Close ${tab.title} tab`}
@@ -126,7 +168,7 @@ export function TopBar({
 
       {/* Right: Consistent Utility Actions & User Avatar across all views */}
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-        <div className="relative">
+        <div className="relative" ref={notificationsRef}>
           <button
             type="button"
             onClick={() => {
@@ -206,7 +248,7 @@ export function TopBar({
           <span>K</span>
         </button>
 
-        <div className="relative">
+        <div className="relative" ref={accountMenuRef}>
           <button
             type="button"
             onClick={() => {

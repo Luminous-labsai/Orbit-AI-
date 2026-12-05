@@ -90,24 +90,6 @@ export function IntegrationsView({
             </div>
 
             <div className="relative">
-              <select
-                aria-label="Filter integrations by category"
-                value={selectedCategory}
-                onChange={(e) =>
-                  setSelectedCategory(e.target.value as IntegrationCategory)
-                }
-                className="cursor-pointer appearance-none rounded-xl border border-orbit-border bg-orbit-surface py-2 pr-8 pl-3 text-[13px] font-medium text-orbit-ink focus:border-orbit-purple focus:outline-none"
-              >
-                <option value="All">All categories</option>
-                <option value="Productivity">Productivity</option>
-                <option value="Communication">Communication</option>
-                <option value="Files">Files</option>
-                <option value="Search">Search</option>
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-orbit-muted-2" />
-            </div>
-
-            <div className="relative">
               <ListFilter className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-orbit-ink-secondary" />
               <select
                 aria-label="Sort integrations"

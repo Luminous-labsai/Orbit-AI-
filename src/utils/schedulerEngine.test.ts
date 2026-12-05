@@ -9,6 +9,7 @@ import {
   matchAutomationsForEvent,
   normalizeScheduleItem,
   reconcileSchedules,
+  validateScheduleCadence,
 } from './schedulerEngine.ts';
 import type { AutomationRule, ScheduleItem } from '../types/orbit.ts';
 
@@ -249,3 +250,14 @@ test('normalizeScheduleItem assigns nextRunAt when missing', () => {
   assert.equal(item.nextRunAt, '2026-11-29T10:05:00.000Z');
   assert.equal(item.nextRun, 'Next: in 5m');
 });
+
+test('validateScheduleCadence rejects nonsensical cadences while accepting valid schedules', () => {
+  assert.equal(validateScheduleCadence('Every banana').valid, false);
+  assert.equal(validateScheduleCadence('   ').valid, false);
+  assert.equal(validateScheduleCadence('Every Monday, 9:00 AM').valid, true);
+  assert.equal(validateScheduleCadence('Weekdays, 8:45 AM').valid, true);
+  assert.equal(validateScheduleCadence('Every 15 minutes').valid, true);
+  assert.equal(validateScheduleCadence('Manual / On demand').valid, true);
+  assert.equal(validateScheduleCadence('Daily at 14:30').valid, true);
+});
+

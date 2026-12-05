@@ -15,7 +15,7 @@ import {
   LibraryFile,
   LibrarySortOption,
 } from '../../types/orbit';
-import { filterLibraryFiles } from '../../utils/orbitState';
+import { filterLibraryFiles, hasBlockedDragMime } from '../../utils/orbitState';
 import { LibraryFileBadge } from '../OrbitIcons';
 import { LibraryViewSkeleton } from '../Skeletons';
 
@@ -40,14 +40,47 @@ export function LibraryView({
   onUseFileInTask,
   onPreviewFile,
 }: LibraryViewProps) {
+  const [inputValue, setInputValue] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearchQuery(inputValue);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [inputValue]);
+
   const [typeFilter, setTypeFilter] = useState<FileTypeFilter>('All');
   const [sortBy, setSortBy] = useState<LibrarySortOption>('date-desc');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [filterDropdownOpen, setFilterDropdownOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [blockedDragActive, setBlockedDragActive] = useState(false);
   const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    if (!openCardMenuId && !filterDropdownOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest?.('[data-library-menu="true"]')) {
+        setOpenCardMenuId(null);
+        setFilterDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenCardMenuId(null);
+        setFilterDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openCardMenuId, filterDropdownOpen]);
 
   if (isLoading) {
     return <LibraryViewSkeleton viewMode={viewMode} />;
@@ -74,8 +107,8 @@ export function LibraryView({
               <input
                 type="text"
                 aria-label="Search files by name or type"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
                 placeholder="Search files by name or type"
                 className="w-full rounded-xl border border-orbit-border bg-orbit-surface py-2 pr-3.5 pl-10 text-[13.5px] text-orbit-ink placeholder:text-orbit-muted-2 focus:border-orbit-purple focus:outline-none"
               />
@@ -182,17 +215,24 @@ export function LibraryView({
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
+            setBlockedDragActive(hasBlockedDragMime(e.dataTransfer?.items));
           }}
-          onDragLeave={() => setIsDragging(false)}
+          onDragLeave={() => {
+            setIsDragging(false);
+            setBlockedDragActive(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setIsDragging(false);
+            setBlockedDragActive(false);
             if (e.dataTransfer.files.length > 0) {
               onUploadFiles(e.dataTransfer.files);
             }
           }}
           className={`mt-5 rounded-2xl border p-2 transition-colors ${
-            isDragging
+            blockedDragActive
+              ? 'border-orbit-danger bg-orbit-danger-soft'
+              : isDragging
               ? 'border-orbit-purple bg-orbit-lavender-hover'
               : 'border-orbit-lavender-border bg-orbit-lavender-soft'
           }`}
@@ -212,14 +252,30 @@ export function LibraryView({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex w-full cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-orbit-lavender-border-strong px-6 py-8 text-center transition-colors hover:bg-orbit-lavender-hover/60"
+            className={`flex w-full cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed px-6 py-8 text-center transition-colors ${
+              blockedDragActive
+                ? 'border-orbit-danger/70 bg-orbit-danger-soft/50'
+                : 'border-orbit-lavender-border-strong hover:bg-orbit-lavender-hover/60'
+            }`}
           >
-            <CloudUpload className="h-7 w-7 stroke-[1.7] text-orbit-ink" />
+            <CloudUpload
+              className={`h-7 w-7 stroke-[1.7] ${
+                blockedDragActive ? 'text-orbit-danger' : 'text-orbit-ink'
+              }`}
+            />
             <span className="mt-2.5 text-[15px] font-medium text-orbit-ink">
-              Drag and drop files here or click to browse
+              {blockedDragActive
+                ? 'Executable or installer files cannot be uploaded'
+                : 'Drag and drop files here or click to browse'}
             </span>
-            <span className="mt-1 text-[13px] text-orbit-muted">
-              Supports PDF, DOCX, XLSX, and other common file types.
+            <span
+              className={`mt-1 text-[13px] ${
+                blockedDragActive ? 'text-orbit-danger' : 'text-orbit-muted'
+              }`}
+            >
+              {blockedDragActive
+                ? 'Supported formats: PDF, DOCX, XLSX, CSV, TXT, Markdown, code, and images.'
+                : 'Supports PDF, DOCX, XLSX, CSV, TXT, Markdown, code, and images (executables blocked).'}
             </span>
           </button>
         </div>
@@ -236,21 +292,22 @@ export function LibraryView({
                   <div className="flex items-start justify-between gap-2">
                     <button
                       type="button"
+                      aria-label={`${file.name} (${file.typeLabel})`}
                       onClick={() => onPreviewFile(file)}
                       className="flex min-w-0 cursor-pointer items-start gap-3 text-left focus-visible:outline-none"
                     >
                       <LibraryFileBadge extension={file.extension} />
                       <div className="min-w-0">
-                        <h2 className="break-words text-[13.5px] leading-snug font-semibold text-orbit-ink group-hover:text-orbit-teal">
+                        <span className="block break-words text-[13.5px] leading-snug font-semibold text-orbit-ink group-hover:text-orbit-teal">
                           {file.name}
-                        </h2>
+                        </span>
                         <p className="mt-0.5 text-[12px] text-orbit-muted">
                           {file.typeLabel}
                         </p>
                       </div>
                     </button>
 
-                    <div className="relative shrink-0">
+                    <div className="relative shrink-0" data-library-menu="true">
                       <button
                         type="button"
                         aria-label={`Options for ${file.name}`}
@@ -322,6 +379,7 @@ export function LibraryView({
                 >
                   <button
                     type="button"
+                    aria-label={`${file.name} (${file.typeLabel})`}
                     onClick={() => onPreviewFile(file)}
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
                   >
@@ -336,7 +394,7 @@ export function LibraryView({
                     </div>
                   </button>
 
-                  <div className="flex shrink-0 items-center gap-3">
+                  <div className="flex shrink-0 items-center gap-2">
                     <span className="hidden text-[12px] text-orbit-muted tabular-nums sm:inline">
                       {file.addedDate}
                     </span>
@@ -347,6 +405,56 @@ export function LibraryView({
                     >
                       Use in task
                     </button>
+                    <div className="relative shrink-0" data-library-menu="true">
+                      <button
+                        type="button"
+                        aria-label={`Options for ${file.name}`}
+                        onClick={() =>
+                          setOpenCardMenuId((prev) =>
+                            prev === file.id ? null : file.id
+                          )
+                        }
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
+
+                      {openCardMenuId === file.id && (
+                        <div className="absolute right-0 z-20 mt-1 w-44 rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onPreviewFile(file);
+                              setOpenCardMenuId(null);
+                            }}
+                            className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
+                          >
+                            Inspect document
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUseFileInTask(file);
+                              setOpenCardMenuId(null);
+                            }}
+                            className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
+                          >
+                            Use in new task
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onRemoveFile(file.id);
+                              setOpenCardMenuId(null);
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-orbit-danger hover:bg-orbit-danger-soft"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Remove file</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -363,6 +471,7 @@ export function LibraryView({
             <button
               type="button"
               onClick={() => {
+                setInputValue('');
                 setSearchQuery('');
                 setTypeFilter('All');
               }}

@@ -84,28 +84,47 @@ export function TealSwitch({ checked, onChange, label }: TealSwitchProps) {
 export function LibraryFileBadge({ extension }: { extension: LibraryFile['extension'] }) {
   if (extension === 'XLSX') {
     return (
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#16A34A] text-white shadow-xs">
+      <div
+        aria-hidden="true"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#16A34A] text-white shadow-xs"
+      >
         <span className="text-[12px] font-bold tracking-tight">X</span>
       </div>
     );
   }
   if (extension === 'DOCX') {
     return (
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white shadow-xs">
+      <div
+        aria-hidden="true"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white shadow-xs"
+      >
         <span className="text-[12px] font-bold tracking-tight">W</span>
       </div>
     );
   }
+  if (extension === 'PDF') {
+    return (
+      <div
+        aria-hidden="true"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#DC2626] text-white shadow-xs"
+      >
+        <span className="text-[10px] font-bold tracking-tight">PDF</span>
+      </div>
+    );
+  }
   return (
-    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#1D63D8] text-white shadow-xs">
+    <div
+      aria-hidden="true"
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#475569] text-white shadow-xs"
+    >
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path
-          d="M12 4.5C12.8 7.5 11.4 11.5 8.8 14.5C7 16.6 5.5 17.5 4.8 17.2C4.2 16.9 5.3 15.2 7.5 14.2C10.5 12.8 14.8 12.4 17.6 13.3C19.3 13.8 19.6 14.9 18.8 15.5C17.8 16.2 15.5 15.1 13.7 12.6C12 10.2 11.4 6.9 12 4.5Z"
+          d="M7 3.75H14.25L18.5 8V20.25H7C6.3 20.25 5.75 19.7 5.75 19V5C5.75 4.3 6.3 3.75 7 3.75Z"
           stroke="white"
-          strokeWidth="1.9"
-          strokeLinecap="round"
+          strokeWidth="1.8"
           strokeLinejoin="round"
         />
+        <path d="M9.5 12H15M9.5 15.5H13.5" stroke="white" strokeWidth="1.8" strokeLinecap="round" />
       </svg>
     </div>
   );

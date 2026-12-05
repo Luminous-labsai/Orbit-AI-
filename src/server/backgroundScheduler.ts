@@ -86,6 +86,9 @@ const DEFAULT_STATE_PATH = path.join(os.tmpdir(), 'orbit-scheduler-state.json');
 const MAX_RUN_HISTORY = 50;
 
 export class BackgroundScheduler {
+  private readonly initialSchedulesSeed: ScheduleItem[];
+  private readonly initialAutomationsSeed: AutomationRule[];
+  private readonly initialFilesSeed: WorkspaceFileContextSummary[];
   private schedules: ScheduleItem[] = [];
   private automations: AutomationRule[] = [];
   private workspaceFiles: WorkspaceFileContextSummary[] = [];
@@ -101,11 +104,12 @@ export class BackgroundScheduler {
       options.stateFilePath === undefined ? DEFAULT_STATE_PATH : options.stateFilePath;
 
     const now = new Date();
-    this.schedules = (options.initialSchedules ?? []).map((s) =>
-      normalizeScheduleItem(s, now)
-    );
-    this.automations = (options.initialAutomations ?? []).map((a) => ({ ...a }));
-    this.workspaceFiles = (options.initialFiles ?? []).map((f) => ({ ...f }));
+    this.initialSchedulesSeed = (options.initialSchedules ?? []).map((s) => ({ ...s }));
+    this.initialAutomationsSeed = (options.initialAutomations ?? []).map((a) => ({ ...a }));
+    this.initialFilesSeed = (options.initialFiles ?? []).map((f) => ({ ...f }));
+    this.schedules = this.initialSchedulesSeed.map((s) => normalizeScheduleItem(s, now));
+    this.automations = this.initialAutomationsSeed.map((a) => ({ ...a }));
+    this.workspaceFiles = this.initialFilesSeed.map((f) => ({ ...f }));
     this.loadPersistedState(now);
   }
 
@@ -196,6 +200,16 @@ export class BackgroundScheduler {
         content: typeof f.content === 'string' ? f.content.slice(0, 4000) : undefined,
       }));
     }
+    this.persistState();
+    return this.getSnapshot(now);
+  }
+
+  public resetState(now: Date = new Date()): SchedulerSnapshot {
+    this.schedules = this.initialSchedulesSeed.map((s) => normalizeScheduleItem(s, now));
+    this.automations = this.initialAutomationsSeed.map((a) => ({ ...a }));
+    this.workspaceFiles = this.initialFilesSeed.map((f) => ({ ...f }));
+    this.runHistory = [];
+    this.runningScheduleIds.clear();
     this.persistState();
     return this.getSnapshot(now);
   }

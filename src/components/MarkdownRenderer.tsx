@@ -27,7 +27,7 @@ export function renderInlineMarkdown(
   depth = 0
 ): React.ReactNode[] {
   const tokenRegex =
-    /(`[^`\n]+`|\[[^\]]+\]\([^)\s]+\)|\*\*\*[^\n]+?\*\*\*|\*\*[^\n]+?\*\*|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<![\w])_(?!\s)[^_\n]+?(?<!\s)_(?![\w])|\[\d+\])/g;
+    /(`[^`\n]+`|(?<!\w)\$(?!\s)[^\$\n]+?(?<!\s)\$(?!\w)|\[[^\]]+\]\([^)\s]+\)|\*\*\*[^\n]+?\*\*\*|\*\*[^\n]+?\*\*|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<![\w])_(?!\s)[^_\n]+?(?<!\s)_(?![\w])|\[\d+\])/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
@@ -41,6 +41,18 @@ export function renderInlineMarkdown(
         >
           {part.slice(1, -1)}
         </code>
+      );
+    }
+
+    const mathMatch = part.match(/^\$(?!\s)(.+?)(?<!\s)\$$/);
+    if (mathMatch) {
+      return (
+        <span
+          key={idx}
+          className="mx-0.5 inline-flex items-center rounded bg-orbit-pill px-1.5 py-0.5 font-mono text-[12px] font-medium text-orbit-teal"
+        >
+          {mathMatch[1]}
+        </span>
       );
     }
 
@@ -297,9 +309,15 @@ export function MarkdownRenderer({
           );
         }
 
+        const lines = (block.text || '').split('\n');
         return (
           <p key={index}>
-            {renderInlineMarkdown(block.text || '', citations, onClickCitation)}
+            {lines.map((line, lIdx) => (
+              <React.Fragment key={lIdx}>
+                {lIdx > 0 && <br />}
+                {renderInlineMarkdown(line, citations, onClickCitation)}
+              </React.Fragment>
+            ))}
           </p>
         );
       })}

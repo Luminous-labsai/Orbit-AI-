@@ -132,4 +132,10 @@ test('BackgroundScheduler executes ALL matching enabled rules for an automation 
   assert.equal(snap.automations.find((a) => a.id === 'auto-3')?.runCount, 1);
   assert.equal(snap.automations.find((a) => a.id === 'auto-4')?.runCount, 1);
   assert.equal(snap.runHistory.length, 4);
+
+  const resetSnap = scheduler.resetState();
+  assert.equal(resetSnap.runHistory.length, 0);
+  assert.equal(resetSnap.automations.find((a) => a.id === 'auto-1')?.runCount, 0);
+  assert.equal(resetSnap.automations.find((a) => a.id === 'auto-2')?.runCount, 2);
 });
+

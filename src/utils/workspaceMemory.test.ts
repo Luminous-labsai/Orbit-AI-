@@ -662,4 +662,18 @@ test('buildUpdatedLiveArtifact keeps multi-heading documents and checklists as d
   assert.equal(updated.slides, undefined);
 });
 
-
+test('buildUniqueCanvasLibraryFilename appends (Canvas).md and deduplicates collisions safely', async () => {
+  const { buildUniqueCanvasLibraryFilename } = await import('./workspaceMemory');
+  const existing = [
+    { name: 'Q2 marketing plan.docx' },
+    { name: 'Q2 marketing plan (Canvas).md' },
+  ];
+  assert.equal(
+    buildUniqueCanvasLibraryFilename('Q2 marketing plan', existing),
+    'Q2 marketing plan (Canvas 2).md'
+  );
+  assert.equal(
+    buildUniqueCanvasLibraryFilename('Q3 Strategy Deck', existing),
+    'Q3 Strategy Deck (Canvas).md'
+  );
+});

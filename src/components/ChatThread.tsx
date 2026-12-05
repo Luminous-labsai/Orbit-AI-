@@ -24,6 +24,7 @@ interface ChatThreadProps {
   messages: ChatMessage[];
   artifactsById: Record<string, ArtifactItem>;
   activeArtifact: ArtifactItem | null;
+  taskTitle?: string;
   isPaused?: boolean;
   onOpenArtifact: (artifactId: string) => void;
   onApproveAction: (messageId: string) => void;
@@ -40,6 +41,7 @@ export function ChatThread({
   messages,
   artifactsById,
   activeArtifact,
+  taskTitle,
   isPaused = false,
   onOpenArtifact,
   onApproveAction,
@@ -101,7 +103,7 @@ export function ChatThread({
 
   return (
     <div className="space-y-6">
-      {messages.map((msg) => {
+      {messages.map((msg, msgIdx) => {
         if (msg.role === 'user') {
           return (
             <div key={msg.id} className="flex justify-end">
@@ -632,12 +634,21 @@ export function ChatThread({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    onScheduleFromMessage(
-                      activeArtifact?.title || 'Orbit workflow',
-                      msg.content.slice(0, 600)
-                    )
-                  }
+                  onClick={() => {
+                    const precedingUser = [...messages.slice(0, msgIdx)]
+                      .reverse()
+                      .find((m) => m.role === 'user');
+                    const cleanTaskTitle =
+                      taskTitle && taskTitle !== 'Orbit agent ready' ? taskTitle : undefined;
+                    const derivedTitle =
+                      activeArtifact?.title ||
+                      cleanTaskTitle ||
+                      precedingUser?.content.trim().slice(0, 48) ||
+                      'Orbit workflow';
+                    const derivedPrompt =
+                      precedingUser?.content.trim() || msg.content.slice(0, 600);
+                    onScheduleFromMessage(derivedTitle, derivedPrompt);
+                  }}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
                 >
                   <CalendarClock className="h-3.5 w-3.5" />

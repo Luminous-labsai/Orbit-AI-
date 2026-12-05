@@ -17,16 +17,22 @@ import {
   createScheduleItem,
   filterAndSortIntegrations,
   filterLibraryFiles,
+  finalizeInterruptedSessionMessages,
+  findTabIdsWithActiveTask,
   generateTaskOutput,
   getProfileInitials,
+  hasBlockedDragMime,
   inferLibraryFileExtension,
   openOrAddWorkspaceTab,
   persistTheme,
   pruneExpiredWorkspaceData,
   readStoredTheme,
+  resolveToastVariant,
   toggleAutomationInList,
   toggleIntegrationInList,
   toggleScheduleInList,
+  validateTaskPrompt,
+  validateWorkspaceUploadFiles,
 } from './orbitState';
 
 test('filterLibraryFiles filters by search query, extension, and sort order', () => {
@@ -43,6 +49,17 @@ test('filterLibraryFiles filters by search query, extension, and sort order', ()
   const sorted = filterLibraryFiles(INITIAL_LIBRARY_FILES, '', 'All', 'name-asc');
   assert.equal(sorted[0].name, 'Brand guidelines.pdf');
   assert.equal(sorted[sorted.length - 1].name, 'Product roadmap.docx');
+
+  const newest = filterLibraryFiles(INITIAL_LIBRARY_FILES, '', 'All', 'date-desc');
+  assert.deepEqual(
+    newest.map((f) => f.name),
+    [
+      'Market research.xlsx',
+      'Customer interview notes.pdf',
+      'Product roadmap.docx',
+      'Brand guidelines.pdf',
+    ]
+  );
 });
 
 test('inferLibraryFileExtension identifies standard workspace file types', () => {
@@ -146,6 +163,15 @@ test('openOrAddWorkspaceTab updates active tab view and label', () => {
   ];
   const multiResult = openOrAddWorkspaceTab(multiTabs, 'tab-2', 'library');
   assert.equal(multiResult.tabs[1].title, 'Library');
+
+  const restoredTasksTitle = openOrAddWorkspaceTab(
+    multiResult.tabs,
+    'tab-2',
+    'tasks',
+    'CarbonTrack AI Executive Strategy Brief'
+  );
+  assert.equal(restoredTasksTitle.tabs[1].view, 'tasks');
+  assert.equal(restoredTasksTitle.tabs[1].title, 'CarbonTrack AI Executi…');
 });
 
 test('readStoredTheme, persistTheme, and applyThemePreference manage dark mode state', () => {
@@ -187,7 +213,7 @@ test('getProfileInitials computes initials cleanly across name formats', () => {
   assert.equal(getProfileInitials('Jordan Diaz'), 'JD');
   assert.equal(getProfileInitials('Alex Rivera'), 'AR');
   assert.equal(getProfileInitials('Maya'), 'MA');
-  assert.equal(getProfileInitials('   '), 'OM');
+  assert.equal(getProfileInitials('   '), 'WM');
 });
 
 test('createEmptyTabSession returns isolated clean session state', () => {
@@ -285,4 +311,69 @@ test('pruneExpiredWorkspaceData enforces retention windows across tasks and noti
   });
   assert.equal(forever.recentTasks.length, 3);
   assert.equal(forever.notifications.length, 2);
+});
+
+test('validateTaskPrompt enforces non-empty and 40,000-char ceiling', () => {
+  assert.equal(validateTaskPrompt('   ').valid, false);
+  assert.equal(validateTaskPrompt('Summarize roadmap').valid, true);
+  assert.equal(validateTaskPrompt('a'.repeat(40_000)).valid, true);
+  const over = validateTaskPrompt('a'.repeat(40_005));
+  assert.equal(over.valid, false);
+  assert.match(over.error || '', /40,000/);
+});
+
+test('validateWorkspaceUploadFiles rejects executable binaries and allows documents', () => {
+  const result = validateWorkspaceUploadFiles([
+    { name: 'payload.exe', type: 'application/x-msdownload', size: 1024 },
+    { name: 'installer.msi', type: '', size: 2048 },
+    { name: 'notes.md', type: 'text/markdown', size: 512 },
+    { name: 'script.ts', type: 'text/plain', size: 256 },
+  ]);
+  assert.deepEqual(
+    result.accepted.map((f) => f.name),
+    ['notes.md', 'script.ts']
+  );
+  assert.deepEqual(
+    result.rejected.map((r) => r.name),
+    ['payload.exe', 'installer.msi']
+  );
+  assert.equal(
+    hasBlockedDragMime([{ kind: 'file', type: 'application/x-msdownload' }]),
+    true
+  );
+  assert.equal(
+    hasBlockedDragMime([{ kind: 'file', type: 'application/pdf' }]),
+    false
+  );
+});
+
+test('resolveToastVariant distinguishes errors, warnings, and successes', () => {
+  assert.equal(resolveToastVariant('Composio sync failed', 'HTTP 502'), 'error');
+  assert.equal(resolveToastVariant('Unsupported file blocked', 'payload.exe'), 'error');
+  assert.equal(resolveToastVariant('Saved artifact to Library'), 'success');
+  assert.equal(resolveToastVariant('Voice input ended', 'No speech'), 'warning');
+  assert.equal(resolveToastVariant('Custom', undefined, 'error'), 'error');
+});
+
+test('finalizeInterruptedSessionMessages and findTabIdsWithActiveTask clean up aborted/deleted runs', () => {
+  const cleaned = finalizeInterruptedSessionMessages([
+    { id: 'u1', role: 'user', content: 'Hi', timestamp: 'Now' },
+    {
+      id: 'a1',
+      role: 'assistant',
+      content: 'Running live Gemini execution...',
+      timestamp: 'Now',
+      isStreaming: true,
+      reasoningSteps: [{ id: 's1', label: 'Search', status: 'running' }],
+    },
+  ]);
+  assert.equal(cleaned[1].isStreaming, false);
+  assert.equal(cleaned[1].content, 'Run stopped before completion.');
+  assert.equal(cleaned[1].reasoningSteps?.[0].status, 'skipped');
+
+  const tabs = {
+    'tab-1': { ...createEmptyTabSession(), activeRecentTaskId: 'task-123' },
+    'tab-2': { ...createEmptyTabSession(), activeRecentTaskId: 'task-other' },
+  };
+  assert.deepEqual(findTabIdsWithActiveTask(tabs, 'task-123'), ['tab-1']);
 });

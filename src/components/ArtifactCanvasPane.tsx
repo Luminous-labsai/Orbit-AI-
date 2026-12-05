@@ -32,11 +32,26 @@ import {
   parseSlidesFromMarkdown,
   parseTableFromMarkdown,
 } from '../utils/workspaceMemory';
+import { formatShortTimestamp } from '../utils/schedulerEngine';
+
+function formatArtifactUpdatedLabel(updatedAt: string, isRevising: boolean): string {
+  if (isRevising) return 'Revising with Gemini...';
+  const clean = (updatedAt || '').trim();
+  if (!clean) return 'Updated just now';
+  if (/^(Generating|Revising|Updated|Ready|Edited)/i.test(clean)) {
+    return clean;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(clean)) {
+    return `Updated ${formatShortTimestamp(clean)}`;
+  }
+  return `Updated ${clean}`;
+}
 
 interface ArtifactCanvasPaneProps {
   artifact: ArtifactItem;
   integrations?: IntegrationItem[];
   isRevising?: boolean;
+  showInlineRevision?: boolean;
   onUpdateArtifact: (updated: ArtifactItem) => void;
   onReviseArtifact: (instruction: string) => void;
   onSaveToLibrary: (artifact: ArtifactItem) => void;
@@ -51,6 +66,7 @@ export function ArtifactCanvasPane({
   artifact,
   integrations = [],
   isRevising = false,
+  showInlineRevision = true,
   onUpdateArtifact,
   onReviseArtifact,
   onSaveToLibrary,
@@ -61,6 +77,7 @@ export function ArtifactCanvasPane({
   supabaseToken,
 }: ArtifactCanvasPaneProps) {
   const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(artifact.content);
   const [copied, setCopied] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
   const [revisionInput, setRevisionInput] = useState('');
@@ -87,7 +104,15 @@ export function ArtifactCanvasPane({
     setSlideIndex(0);
     setSandboxOutput(null);
     setShowHtmlPreview(false);
+    setIsEditing(false);
+    setEditDraft(artifact.content);
   }, [artifact.id]);
+
+  useEffect(() => {
+    if (!isEditing) {
+      setEditDraft(artifact.content);
+    }
+  }, [artifact.content, isEditing]);
 
   useEffect(() => {
     if (slides.length > 0 && slideIndex >= slides.length) {
@@ -96,6 +121,7 @@ export function ArtifactCanvasPane({
   }, [slides.length, slideIndex]);
 
   useEffect(() => {
+    if (!exportMenuOpen) return;
     const handleOutsideClick = (e: MouseEvent) => {
       if (
         exportMenuRef.current &&
@@ -104,13 +130,43 @@ export function ArtifactCanvasPane({
         setExportMenuOpen(false);
       }
     };
-    if (exportMenuOpen) {
-      document.addEventListener('mousedown', handleOutsideClick);
-    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [exportMenuOpen]);
+
+  const handleSaveManualEdit = () => {
+    const nextSlides =
+      artifact.kind === 'slides'
+        ? parseSlidesFromMarkdown(editDraft) ?? artifact.slides
+        : artifact.slides;
+    const nextTable =
+      artifact.kind === 'table'
+        ? parseTableFromMarkdown(editDraft) ?? artifact.tableData
+        : artifact.tableData;
+    onUpdateArtifact({
+      ...artifact,
+      content: editDraft,
+      slides: nextSlides,
+      tableData: nextTable,
+      updatedAt: 'Edited just now',
+    });
+    setIsEditing(false);
+    onNotify?.('Artifact updated', artifact.title);
+  };
+
+  const handleCancelManualEdit = () => {
+    setEditDraft(artifact.content);
+    setIsEditing(false);
+  };
 
   const googleDocsConnected = integrations.some(
     (i) => i.id === 'int-google-docs' && i.connected
@@ -298,63 +354,71 @@ export function ArtifactCanvasPane({
       className="flex h-full flex-col bg-orbit-surface"
     >
       {/* Artifact Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-orbit-border-soft px-3.5 py-2.5 sm:px-4 sm:py-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex flex-col gap-2 border-b border-orbit-border-soft px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-3">
+        <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:flex-1 sm:gap-2.5">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-orbit-subtle">
             {renderKindIcon()}
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <h2 className="truncate text-[13.5px] font-semibold text-orbit-ink">
+              <h2 className="truncate text-[13px] font-semibold text-orbit-ink sm:text-[13.5px]">
                 {artifact.title}
               </h2>
-              <span className="shrink-0 rounded-full bg-orbit-lavender px-2 py-0.5 text-[10.5px] font-semibold text-orbit-lavender-text tabular-nums">
+              <span className="shrink-0 rounded-full bg-orbit-lavender px-1.5 py-0.5 text-[10px] font-semibold text-orbit-lavender-text tabular-nums sm:px-2 sm:text-[10.5px]">
                 v{artifact.version}
               </span>
             </div>
-            <div className="truncate text-[11px] text-orbit-muted-2">
-              {isRevising ? 'Revising with Gemini...' : `Updated ${artifact.updatedAt}`}
+            <div className="truncate text-[10.5px] text-orbit-muted-2 sm:text-[11px]">
+              {formatArtifactUpdatedLabel(artifact.updatedAt, isRevising)}
             </div>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex w-full shrink-0 items-center justify-end gap-0.5 sm:w-auto sm:gap-1">
           {primaryCodeBlock?.runnableLanguage && (
             <button
               type="button"
               disabled={sandboxRunning}
               onClick={() => void handleRunInSandbox()}
               aria-label="Run code in isolated sandbox"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-orbit-teal-soft px-2 py-1 text-[11.5px] font-semibold text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:cursor-wait disabled:opacity-60"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-orbit-teal-soft px-2 py-1 text-[11px] font-semibold text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:cursor-wait disabled:opacity-60 sm:text-[11.5px]"
             >
               {sandboxRunning ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <Play className="h-3 w-3 fill-current" />
               )}
-              <span>Run in Sandbox</span>
+              <span className="hidden sm:inline">Run in Sandbox</span>
             </button>
           )}
           {previewableMarkup && (
             <button
               type="button"
               onClick={() => setShowHtmlPreview((prev) => !prev)}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium transition-colors ${
+              aria-label={showHtmlPreview ? 'View markup source' : 'Preview rendered HTML'}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors sm:text-[11.5px] ${
                 showHtmlPreview
                   ? 'bg-orbit-lavender text-orbit-lavender-text'
                   : 'text-orbit-ink-secondary hover:bg-orbit-pill'
               }`}
             >
               <Eye className="h-3.5 w-3.5" />
-              <span>{showHtmlPreview ? 'Source' : 'Preview HTML'}</span>
+              <span className="hidden sm:inline">{showHtmlPreview ? 'Source' : 'Preview HTML'}</span>
             </button>
           )}
           {artifact.kind !== 'slides' && (
             <button
               type="button"
-              onClick={() => setIsEditing((prev) => !prev)}
-              aria-label={isEditing ? 'Preview artifact' : 'Edit artifact'}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium transition-colors ${
+              onClick={() => {
+                if (isEditing) {
+                  handleCancelManualEdit();
+                } else {
+                  setEditDraft(artifact.content);
+                  setIsEditing(true);
+                }
+              }}
+              aria-label={isEditing ? 'Cancel artifact edit' : 'Edit artifact'}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium transition-colors sm:text-[12px] ${
                 isEditing
                   ? 'bg-orbit-lavender text-orbit-lavender-text'
                   : 'text-orbit-ink-secondary hover:bg-orbit-pill'
@@ -363,12 +427,12 @@ export function ArtifactCanvasPane({
               {isEditing ? (
                 <>
                   <Eye className="h-3.5 w-3.5" />
-                  <span>Preview</span>
+                  <span className="hidden sm:inline">Preview</span>
                 </>
               ) : (
                 <>
                   <Edit3 className="h-3.5 w-3.5" />
-                  <span>Edit</span>
+                  <span className="hidden sm:inline">Edit</span>
                 </>
               )}
             </button>
@@ -395,14 +459,14 @@ export function ArtifactCanvasPane({
               aria-expanded={exportMenuOpen}
               aria-label="Export artifact in multiple formats"
               title="Export artifact"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium transition-colors ${
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium transition-colors sm:text-[12px] ${
                 exportMenuOpen
                   ? 'bg-orbit-lavender text-orbit-lavender-text'
                   : 'text-orbit-ink-secondary hover:bg-orbit-pill'
               }`}
             >
               <Download className="h-3.5 w-3.5 text-orbit-teal" />
-              <span>Export</span>
+              <span className="hidden sm:inline">Export</span>
               <ChevronDown className="h-3 w-3 text-orbit-muted-2" />
             </button>
 
@@ -410,7 +474,7 @@ export function ArtifactCanvasPane({
               <div
                 role="menu"
                 aria-label="Export formats"
-                className="absolute right-0 z-40 mt-1 w-64 rounded-xl border border-orbit-border bg-orbit-surface p-1.5 shadow-xl"
+                className="absolute right-0 z-40 mt-1 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-orbit-border bg-orbit-surface p-1.5 shadow-xl"
               >
                 <div className="px-2.5 py-1 text-[11px] font-semibold text-orbit-muted-2">
                   Direct Export Formats
@@ -615,29 +679,36 @@ export function ArtifactCanvasPane({
       {/* Artifact Body */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-5">
         {isEditing ? (
-          <textarea
-            aria-label="Edit artifact content"
-            value={artifact.content}
-            onChange={(e) => {
-              const nextContent = e.target.value;
-              const nextSlides =
-                artifact.kind === 'slides'
-                  ? parseSlidesFromMarkdown(nextContent) ?? artifact.slides
-                  : artifact.slides;
-              const nextTable =
-                artifact.kind === 'table'
-                  ? parseTableFromMarkdown(nextContent) ?? artifact.tableData
-                  : artifact.tableData;
-              onUpdateArtifact({
-                ...artifact,
-                content: nextContent,
-                slides: nextSlides,
-                tableData: nextTable,
-                updatedAt: 'Edited just now',
-              });
-            }}
-            className="h-full min-h-[320px] w-full resize-none rounded-xl border border-orbit-border bg-orbit-surface-soft p-4 font-mono text-[13px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
-          />
+          <div className="flex h-full min-h-[340px] flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orbit-border bg-orbit-surface-soft px-3 py-2">
+              <span className="text-[12px] font-medium text-orbit-muted">
+                Editing draft — changes apply when you click Save changes.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCancelManualEdit}
+                  className="cursor-pointer rounded-lg border border-orbit-border bg-orbit-surface px-3 py-1 text-[12px] font-medium text-orbit-ink-secondary hover:bg-orbit-pill"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveManualEdit}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-orbit-cta px-3 py-1 text-[12px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Save changes</span>
+                </button>
+              </div>
+            </div>
+            <textarea
+              aria-label="Edit artifact content"
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              className="min-h-[300px] w-full flex-1 resize-none rounded-xl border border-orbit-border bg-orbit-surface-soft p-4 font-mono text-[13px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
+            />
+          </div>
         ) : artifact.kind === 'slides' && activeSlide ? (
           <div className="space-y-4">
             {/* Slide Deck Card */}
@@ -816,38 +887,40 @@ export function ArtifactCanvasPane({
       </div>
 
       {/* Inline Revision Input (Claude Canvas style) */}
-      <form
-        onSubmit={handleRevisionSubmit}
-        className="border-t border-orbit-border-soft bg-orbit-surface-soft/70 p-3"
-      >
-        <div className="flex items-center gap-2 rounded-xl border border-orbit-border bg-orbit-surface px-3 py-1.5 focus-within:border-orbit-teal">
-          <input
-            type="text"
-            aria-label="Ask Orbit to revise artifact"
-            value={revisionInput}
-            disabled={isRevising}
-            onChange={(e) => setRevisionInput(e.target.value)}
-            placeholder={
-              isRevising
-                ? 'Orbit is revising this artifact...'
-                : 'Ask Orbit to revise this artifact...'
-            }
-            className="w-full bg-transparent text-[13px] text-orbit-ink placeholder:text-orbit-faint focus:outline-none disabled:opacity-60"
-          />
-          <button
-            type="submit"
-            disabled={isRevising || !revisionInput.trim()}
-            aria-label="Apply artifact revision"
-            className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-orbit-cta text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {isRevising ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
-            )}
-          </button>
-        </div>
-      </form>
+      {showInlineRevision && (
+        <form
+          onSubmit={handleRevisionSubmit}
+          className="border-t border-orbit-border-soft bg-orbit-surface-soft/70 p-3"
+        >
+          <div className="flex items-center gap-2 rounded-xl border border-orbit-border bg-orbit-surface px-3 py-1.5 focus-within:border-orbit-teal">
+            <input
+              type="text"
+              aria-label="Ask Orbit to revise artifact"
+              value={revisionInput}
+              disabled={isRevising}
+              onChange={(e) => setRevisionInput(e.target.value)}
+              placeholder={
+                isRevising
+                  ? 'Orbit is revising this artifact...'
+                  : 'Ask Orbit to revise this artifact...'
+              }
+              className="w-full bg-transparent text-[13px] text-orbit-ink placeholder:text-orbit-faint focus:outline-none disabled:opacity-60"
+            />
+            <button
+              type="submit"
+              disabled={isRevising || !revisionInput.trim()}
+              aria-label="Apply artifact revision"
+              className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-orbit-cta text-orbit-cta-text transition-colors hover:bg-orbit-cta-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {isRevising ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        </form>
+      )}
     </section>
   );
 }

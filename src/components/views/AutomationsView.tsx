@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Calendar,
@@ -43,6 +43,27 @@ export function AutomationsView({
   onOpenAddAutomation,
 }: AutomationsViewProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenMenuId(null);
+      }
+    };
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (!target?.closest('[data-schedule-menu="true"]')) {
+        setOpenMenuId(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [openMenuId]);
 
   const cleanSummaryText = (text: string) =>
     text
@@ -91,16 +112,20 @@ export function AutomationsView({
 
             <button
               type="button"
-              onClick={onOpenCreateSchedule}
+              onClick={() => {
+                setOpenMenuId(null);
+                onOpenCreateSchedule();
+              }}
               className="mt-1 cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text shadow-xs transition-all hover:bg-orbit-cta-hover active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink focus-visible:ring-offset-2 focus-visible:ring-offset-orbit-canvas"
             >
               Create schedule
             </button>
           </div>
 
-          {/* Schedule Cards Grid */}
-          <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
-            {schedules.map((item) => (
+          {/* Schedule Cards Grid or Empty State */}
+          {schedules.length > 0 ? (
+            <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
+              {schedules.map((item) => (
               <div
                 key={item.id}
                 className={`group relative flex flex-col justify-between rounded-2xl border bg-orbit-surface p-4 shadow-2xs transition-all hover:border-orbit-border-strong hover:shadow-md ${
@@ -121,7 +146,7 @@ export function AutomationsView({
                       onChange={() => onToggleSchedule(item.id)}
                       label={`Toggle ${item.title}`}
                     />
-                    <div className="relative">
+                    <div className="relative" data-schedule-menu="true">
                       <button
                         type="button"
                         aria-label={`More actions for ${item.title}`}
@@ -188,10 +213,33 @@ export function AutomationsView({
                       <span>Run</span>
                     </button>
                   </div>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-6 flex flex-col items-center justify-center rounded-2xl border border-dashed border-orbit-border bg-orbit-surface/70 px-6 py-8 text-center">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-orbit-teal-soft text-orbit-teal">
+                <Calendar className="h-5 w-5" />
+              </span>
+              <h2 className="mt-3 text-[15px] font-semibold text-orbit-ink">
+                No scheduled jobs yet
+              </h2>
+              <p className="mt-1 max-w-[380px] text-[13px] text-orbit-muted">
+                Create a recurring or one-time schedule so Orbit runs digests and checks automatically.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  onOpenCreateSchedule();
+                }}
+                className="mt-4 cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13px] font-medium text-orbit-cta-text shadow-xs transition-colors hover:bg-orbit-cta-hover"
+              >
+                Create schedule
+              </button>
+            </div>
+          )}
 
           {/* Automations Section */}
           <section aria-labelledby="automations-heading" className="mt-9">
@@ -210,7 +258,10 @@ export function AutomationsView({
 
               <button
                 type="button"
-                onClick={onOpenAddAutomation}
+                onClick={() => {
+                  setOpenMenuId(null);
+                  onOpenAddAutomation();
+                }}
                 className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text shadow-xs transition-all hover:bg-orbit-cta-hover active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink focus-visible:ring-offset-2 focus-visible:ring-offset-orbit-canvas"
               >
                 Add automation
@@ -218,56 +269,82 @@ export function AutomationsView({
             </div>
 
             <div className="mt-4 divide-y divide-orbit-border-subtle rounded-2xl border border-orbit-border bg-orbit-surface shadow-2xs">
-              {automations.map((rule) => (
-                <div
-                  key={rule.id}
-                  className="group flex flex-col items-start justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-orbit-surface-soft/70 sm:flex-row sm:items-center sm:gap-4 sm:px-5 sm:py-4"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-orbit-ink sm:gap-2.5 sm:text-[14px]">
-                      <span className="font-medium">{rule.trigger}</span>
-                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2" />
-                      <span className="text-orbit-ink-body">{rule.action}</span>
-                    </div>
-                    {(rule.lastRunAt || rule.lastSummary) && (
-                      <div className="mt-1 text-[11.5px] text-orbit-muted-2">
-                        {rule.lastRunAt ? `Last ran ${rule.lastRunAt}` : ''}
-                        {rule.lastRunAt && rule.lastSummary ? ' · ' : ''}
-                        {rule.lastSummary ? cleanSummaryText(rule.lastSummary).slice(0, 140) : ''}
+              {automations.length > 0 ? (
+                automations.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="group flex flex-col items-start justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-orbit-surface-soft/70 sm:flex-row sm:items-center sm:gap-4 sm:px-5 sm:py-4"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-orbit-ink sm:gap-2.5 sm:text-[14px]">
+                        <span className="font-medium">{rule.trigger}</span>
+                        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2" />
+                        <span className="text-orbit-ink-body">{rule.action}</span>
                       </div>
-                    )}
-                  </div>
+                      {(rule.lastRunAt || rule.lastSummary) && (
+                        <div className="mt-1 text-[11.5px] text-orbit-muted-2">
+                          {rule.lastRunAt ? `Last ran ${rule.lastRunAt}` : ''}
+                          {rule.lastRunAt && rule.lastSummary ? ' · ' : ''}
+                          {rule.lastSummary ? cleanSummaryText(rule.lastSummary).slice(0, 140) : ''}
+                        </div>
+                      )}
+                    </div>
 
-                  <div className="flex w-full shrink-0 items-center justify-end gap-2.5 sm:w-auto sm:gap-3">
-                    <span className="rounded-full bg-orbit-pill px-2 py-0.5 text-[11px] font-medium text-orbit-muted tabular-nums">
-                      {rule.runCount ?? 0} {(rule.runCount ?? 0) === 1 ? 'run' : 'runs'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onTestAutomation(rule)}
-                      className="cursor-pointer rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-ink-secondary transition-colors hover:bg-orbit-pill"
-                    >
-                      Test
-                    </button>
-                    <TealSwitch
-                      checked={rule.enabled}
-                      onChange={() => onToggleAutomation(rule.id)}
-                      label={`Toggle automation: ${rule.trigger}`}
-                    />
-                    <span className="w-[54px] text-[13px] font-medium text-orbit-ink-secondary">
-                      {rule.enabled ? 'Enabled' : 'Paused'}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Delete automation ${rule.trigger}`}
-                      onClick={() => onDeleteAutomation(rule.id)}
-                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-orbit-subtle-ink opacity-100 transition-opacity hover:bg-orbit-danger-soft hover:text-orbit-danger focus-visible:opacity-100 lg:opacity-0 lg:group-hover:opacity-100"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex w-full shrink-0 items-center justify-end gap-2.5 sm:w-auto sm:gap-3">
+                      <span className="rounded-full bg-orbit-pill px-2 py-0.5 text-[11px] font-medium text-orbit-muted tabular-nums">
+                        {rule.runCount ?? 0} {(rule.runCount ?? 0) === 1 ? 'run' : 'runs'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onTestAutomation(rule)}
+                        title={
+                          rule.enabled
+                            ? `Test automation rule: ${rule.trigger}`
+                            : `Test paused automation in dry-run mode`
+                        }
+                        className="cursor-pointer rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-ink-secondary transition-colors hover:bg-orbit-pill"
+                      >
+                        {rule.enabled ? 'Test' : 'Test (dry-run)'}
+                      </button>
+                      <TealSwitch
+                        checked={rule.enabled}
+                        onChange={() => onToggleAutomation(rule.id)}
+                        label={`Toggle automation: ${rule.trigger}`}
+                      />
+                      <span className="w-[54px] text-[13px] font-medium text-orbit-ink-secondary">
+                        {rule.enabled ? 'Enabled' : 'Paused'}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Delete automation ${rule.trigger}`}
+                        onClick={() => onDeleteAutomation(rule.id)}
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-orbit-muted opacity-80 transition-colors hover:bg-orbit-danger-soft hover:text-orbit-danger hover:opacity-100 focus-visible:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
+                ))
+              ) : (
+                <div className="flex flex-col items-center justify-center px-6 py-8 text-center">
+                  <p className="text-[14.5px] font-semibold text-orbit-ink">
+                    No automation rules configured
+                  </p>
+                  <p className="mt-1 max-w-[380px] text-[13px] text-orbit-muted">
+                    Add event-based triggers to summarize uploads, draft notes after meetings, or share updates automatically.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      onOpenAddAutomation();
+                    }}
+                    className="mt-4 cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13px] font-medium text-orbit-cta-text shadow-xs transition-colors hover:bg-orbit-cta-hover"
+                  >
+                    Add automation
+                  </button>
                 </div>
-              ))}
+              )}
             </div>
           </section>
 

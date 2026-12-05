@@ -2,6 +2,7 @@ import {
   ActiveWorkspaceTask,
   AgentMode,
   AutomationRule,
+  ChatMessage,
   FileTypeFilter,
   IntegrationCategory,
   IntegrationItem,
@@ -14,6 +15,7 @@ import {
   ScheduleItem,
   TabSessionState,
   ThemeMode,
+  ToastVariant,
   WorkspaceNotification,
   WorkspaceTab,
 } from '../types/orbit';
@@ -41,7 +43,21 @@ export function filterLibraryFiles(
   if (sortBy === 'name-asc') {
     return [...filtered].sort((a, b) => a.name.localeCompare(b.name));
   }
-  return filtered;
+  return filtered
+    .map((file, idx) => ({
+      file,
+      idx,
+      ts: parseWorkspaceItemTimestampMs(file.addedAtIso, file.addedDate),
+    }))
+    .sort((a, b) => {
+      if (a.ts !== null && b.ts !== null && b.ts !== a.ts) {
+        return b.ts - a.ts;
+      }
+      if (a.ts !== null && b.ts === null) return -1;
+      if (a.ts === null && b.ts !== null) return 1;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.file);
 }
 
 export function inferLibraryFileExtension(
@@ -336,19 +352,30 @@ export function getViewLabel(view: OrbitView): string {
 export function openOrAddWorkspaceTab(
   tabs: WorkspaceTab[],
   activeTabId: string,
-  view: OrbitView
+  view: OrbitView,
+  tasksTitle?: string
 ): { tabs: WorkspaceTab[]; activeTabId: string } {
-  const updated = tabs.map((tab) =>
-    tab.id === activeTabId
-      ? { ...tab, view, title: tabs.length > 1 ? getViewLabel(view) : 'Orbit' }
-      : tab
-  );
+  const updated = tabs.map((tab) => {
+    if (tab.id !== activeTabId) return tab;
+    let nextTitle = tabs.length > 1 ? getViewLabel(view) : 'Orbit';
+    if (
+      view === 'tasks' &&
+      tasksTitle &&
+      tasksTitle.trim() &&
+      tasksTitle !== 'Orbit agent ready' &&
+      tasksTitle !== 'Orbit'
+    ) {
+      const clean = tasksTitle.trim();
+      nextTitle = clean.length > 22 ? `${clean.slice(0, 22).trimEnd()}…` : clean;
+    }
+    return { ...tab, view, title: nextTitle };
+  });
   return { tabs: updated, activeTabId };
 }
 
 export function getProfileInitials(fullName: string): string {
   const parts = fullName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'OM';
+  if (parts.length === 0) return 'WM';
   if (parts.length === 1) {
     return parts[0].slice(0, 2).toUpperCase();
   }
@@ -501,3 +528,192 @@ export function pruneExpiredWorkspaceData(params: {
     prunedNotificationsCount: params.notifications.length - retainedNotifications.length,
   };
 }
+
+export const MAX_TASK_PROMPT_CHARS = 40_000;
+export const WARN_TASK_PROMPT_CHARS = 35_000;
+
+export function validateTaskPrompt(prompt: string): {
+  valid: boolean;
+  trimmedLength: number;
+  rawLength: number;
+  error?: string;
+} {
+  const rawLength = prompt.length;
+  const trimmed = prompt.trim();
+  const trimmedLength = trimmed.length;
+  if (trimmedLength === 0) {
+    return {
+      valid: false,
+      trimmedLength,
+      rawLength,
+      error: 'Please describe a task or select a suggested task below.',
+    };
+  }
+  if (trimmedLength > MAX_TASK_PROMPT_CHARS) {
+    return {
+      valid: false,
+      trimmedLength,
+      rawLength,
+      error: `Prompt exceeds the ${MAX_TASK_PROMPT_CHARS.toLocaleString()}-character limit (${trimmedLength.toLocaleString()} characters). Shorten your prompt or attach large text as a file.`,
+    };
+  }
+  return { valid: true, trimmedLength, rawLength };
+}
+
+export const BLOCKED_UPLOAD_EXTENSIONS = new Set([
+  '.exe',
+  '.msi',
+  '.bat',
+  '.cmd',
+  '.com',
+  '.scr',
+  '.pif',
+  '.vbs',
+  '.vbe',
+  '.jse',
+  '.wsf',
+  '.wsh',
+  '.ps1',
+  '.dll',
+  '.sys',
+  '.drv',
+  '.cpl',
+  '.app',
+  '.dmg',
+  '.pkg',
+  '.deb',
+  '.rpm',
+  '.apk',
+  '.ipa',
+  '.jar',
+  '.elf',
+  '.run',
+]);
+
+export const BLOCKED_UPLOAD_MIME_TYPES = new Set([
+  'application/x-msdownload',
+  'application/x-dosexec',
+  'application/x-msdos-program',
+  'application/x-executable',
+  'application/x-sharedlib',
+  'application/x-msi',
+  'application/vnd.microsoft.portable-executable',
+  'application/x-apple-diskimage',
+  'application/vnd.android.package-archive',
+  'application/java-archive',
+]);
+
+export const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;
+
+export function getBlockedFileReason(file: {
+  name: string;
+  type?: string;
+  size?: number;
+}): string | null {
+  const lowerName = (file.name || '').trim().toLowerCase();
+  const dotIdx = lowerName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : '';
+  if (ext && BLOCKED_UPLOAD_EXTENSIONS.has(ext)) {
+    return `Executable or installer file type (${ext}) is not allowed for security`;
+  }
+  const lowerMime = (file.type || '').trim().toLowerCase().split(';')[0];
+  if (lowerMime && BLOCKED_UPLOAD_MIME_TYPES.has(lowerMime)) {
+    return `Unsupported executable format (${lowerMime})`;
+  }
+  if (typeof file.size === 'number' && file.size > MAX_UPLOAD_FILE_BYTES) {
+    return 'File exceeds the 25 MB workspace upload limit';
+  }
+  return null;
+}
+
+export function validateWorkspaceUploadFiles<
+  T extends { name: string; type?: string; size?: number },
+>(
+  files: ReadonlyArray<T>
+): {
+  accepted: T[];
+  rejected: Array<{ name: string; reason: string }>;
+} {
+  const accepted: T[] = [];
+  const rejected: Array<{ name: string; reason: string }> = [];
+  for (const file of files) {
+    const reason = getBlockedFileReason(file);
+    if (reason) {
+      rejected.push({ name: file.name || 'Unnamed file', reason });
+    } else {
+      accepted.push(file);
+    }
+  }
+  return { accepted, rejected };
+}
+
+export function hasBlockedDragMime(
+  items: Iterable<{ kind?: string; type?: string }> | null | undefined
+): boolean {
+  if (!items) return false;
+  for (const item of items) {
+    if (item.kind && item.kind !== 'file') continue;
+    const lowerMime = (item.type || '').trim().toLowerCase().split(';')[0];
+    if (lowerMime && BLOCKED_UPLOAD_MIME_TYPES.has(lowerMime)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveToastVariant(
+  title: string,
+  description?: string,
+  explicit?: ToastVariant
+): ToastVariant {
+  if (explicit) return explicit;
+  const text = `${title} ${description ?? ''}`;
+  if (
+    /\b(error|failed|fail|blocked|invalid|unable|unsupported|rejected|denied|cannot|unavailable|exceeded|missing|issue)\b/i.test(
+      text
+    )
+  ) {
+    return 'error';
+  }
+  if (/\b(warning|dry-run|notice|ended)\b/i.test(text)) {
+    return 'warning';
+  }
+  return 'success';
+}
+
+export function finalizeInterruptedSessionMessages(
+  messages: ChatMessage[],
+  stoppedNote = 'Run stopped before completion.'
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (!m.isStreaming) return m;
+    const trimmed = m.content.trim();
+    const isPlaceholder =
+      !trimmed ||
+      trimmed === 'Running live Gemini execution...' ||
+      trimmed === 'Generating in Canvas...';
+    return {
+      ...m,
+      isStreaming: false,
+      content: isPlaceholder ? stoppedNote : m.content,
+      reasoningSteps: (m.reasoningSteps ?? []).map((s) =>
+        s.status === 'running' ? { ...s, status: 'skipped' as const } : s
+      ),
+      swarmAgents: m.swarmAgents?.map((a) =>
+        a.status === 'working'
+          ? { ...a, status: 'failed' as const, currentActivity: 'Stopped before completion' }
+          : a
+      ),
+    };
+  });
+}
+
+export function findTabIdsWithActiveTask(
+  sessionsByTabId: Record<string, TabSessionState>,
+  taskId: string
+): string[] {
+  return Object.entries(sessionsByTabId)
+    .filter(([, sess]) => sess?.activeRecentTaskId === taskId)
+    .map(([tabId]) => tabId);
+}
+
