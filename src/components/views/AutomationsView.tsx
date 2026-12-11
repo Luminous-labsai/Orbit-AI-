@@ -16,6 +16,10 @@ import {
   AutomationRunLogEntry,
   ScheduleItem,
 } from '../../types/orbit';
+import {
+  processWorkspaceTitle,
+  sanitizeAutomationSummaryExcerpt,
+} from '../../utils/workspaceMemory';
 import { TealSwitch } from '../OrbitIcons';
 
 interface AutomationsViewProps {
@@ -80,11 +84,7 @@ export function AutomationsView({
   }, [openMenuId]);
 
   const cleanSummaryText = (text: string) =>
-    text
-      .replace(/\*\*(.*?)\*\*/g, '$1')
-      .replace(/^\s*[-*#]+\s+/gm, '')
-      .replace(/\s*\n+\s*/g, ' ')
-      .trim();
+    sanitizeAutomationSummaryExcerpt(text, 400);
 
   const renderScheduleIcon = (iconType: ScheduleItem['iconType']) => {
     if (iconType === 'doc') {
@@ -473,7 +473,7 @@ export function AutomationsView({
                                 {entry.kind === 'schedule' ? 'Schedule' : 'Automation'}
                               </span>
                               <span className="truncate text-[13px] font-semibold text-orbit-ink">
-                                {entry.title}
+                                {processWorkspaceTitle(entry.title, { maxLength: 52 })}
                               </span>
                               <span className="text-[12px] text-orbit-muted">
                                 ({entry.triggerOrCadence})

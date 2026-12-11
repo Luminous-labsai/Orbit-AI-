@@ -12,13 +12,21 @@ import {
   buildRecentTaskHistoryContext,
   buildUniqueUploadedFilename,
   buildUpdatedLiveArtifact,
+  createArtifactFromMessage,
+  deriveWorkspaceTabTitle,
   extractPreviewableMarkup,
   extractPrimaryCodeBlock,
+  extractPromptSubjectKeywords,
   formatFileSizeLabel,
+  isTruncatedPromptPattern,
   parseSlidesFromMarkdown,
   parseTableFromMarkdown,
+  processWorkspaceTitle,
+  recordArtifactVersionSnapshot,
   resolveAttachedDocuments,
+  restoreArtifactVersionSnapshot,
   restoreSessionFromRecentTask,
+  sanitizeAutomationSummaryExcerpt,
   serializeSlidesToMarkdown,
   upsertRecentTaskFromSession,
 } from './workspaceMemory';
@@ -717,5 +725,162 @@ test('formatFileSizeLabel reports 0 KB for empty files and buildUniqueUploadedFi
     buildUniqueUploadedFilename('report.pdf', ['Report.pdf', 'report (2).pdf']),
     'report (3).pdf'
   );
+});
+
+test('buildUniqueCanvasLibraryFilename strips trailing ellipses and buildMailtoHref extracts To and Subject', async () => {
+  const { buildMailtoHref, buildUniqueCanvasLibraryFilename } = await import('./workspaceMemory');
+
+  assert.equal(
+    buildUniqueCanvasLibraryFilename('Responsive pricing widget...', []),
+    'Responsive pricing widget (Canvas).md'
+  );
+  assert.equal(
+    buildUniqueCanvasLibraryFilename('Executive brief…', []),
+    'Executive brief (Canvas).md'
+  );
+
+  const href = buildMailtoHref(
+    'Send email via Gmail',
+    'Email draft prepared... Subject: Q2 Launch Risk Summary & Mitigation Highlight',
+    '# Draft\n**To:** leadership@acme.io **Subject:** Q2 Launch Risk Summary & Mitigation Highlights\n\nHi team,\nHere are the top 4 **Q2 launch risks**.'
+  );
+  assert.ok(href.startsWith('mailto:leadership@acme.io?'));
+  const parsed = new URL(href);
+  assert.equal(parsed.pathname, 'leadership@acme.io');
+  assert.equal(parsed.searchParams.get('subject'), 'Q2 Launch Risk Summary & Mitigation Highlights');
+  assert.ok(parsed.searchParams.get('body')?.includes('Here are the top 4 Q2 launch risks.'));
+  assert.ok(!parsed.searchParams.get('body')?.includes('**To:**'));
+  assert.ok(!parsed.searchParams.get('body')?.includes('**Q2'));
+});
+
+test('isTruncatedPromptPattern and processWorkspaceTitle clean up truncated AI prompt titles', () => {
+  assert.equal(isTruncatedPromptPattern('Output an html code block contain...'), true);
+  assert.equal(isTruncatedPromptPattern('Analyze Q2 marketing plan.docx and Market'), true);
+  assert.equal(isTruncatedPromptPattern('Competitive pricing strategy'), false);
+
+  assert.equal(
+    extractPromptSubjectKeywords(
+      'Output an html code block containing a clean responsive pricing widget'
+    ),
+    'Clean responsive pricing widget'
+  );
+
+  assert.equal(
+    extractPromptSubjectKeywords(
+      'Analyze Q2 marketing plan.docx and @Market research.xlsx and produce a competitive pricing strategy'
+    ),
+    'Competitive pricing strategy'
+  );
+
+  assert.equal(
+    processWorkspaceTitle('Output an html code block contain...', {
+      fallbackPrompt: 'Output an html code block containing a responsive SaaS pricing matrix widget',
+    }),
+    'Responsive SaaS pricing matrix widget'
+  );
+
+  assert.equal(processWorkspaceTitle('Output an html code block contain...'), 'HTML widget');
+
+  assert.equal(
+    deriveWorkspaceTabTitle(
+      'Analyze Q2 marketing plan.docx and Market',
+      'Analyze Q2 marketing plan.docx and @Market research.xlsx and produce a competitive pricing strategy'
+    ),
+    'Competitive pricing strategy'
+  );
+});
+
+test('sanitizeAutomationSummaryExcerpt strips raw HTML boilerplate echoes cleanly', () => {
+  const cleaned = sanitizeAutomationSummaryExcerpt(
+    'summarize it: # Output an html code block containing a responsive pricing card'
+  );
+  assert.ok(!cleaned.includes('# Output'));
+  assert.ok(cleaned.includes('Summarized workspace artifact:'));
+  assert.ok(cleaned.includes('Responsive pricing card'));
+});
+
+test('recordArtifactVersionSnapshot, restoreArtifactVersionSnapshot, and createArtifactFromMessage manage versions cleanly', () => {
+  const v1: ArtifactItem = {
+    id: 'art-ver-1',
+    title: 'Pricing Matrix',
+    kind: 'document',
+    version: 1,
+    updatedAt: 'Just now',
+    content: '# Pricing Matrix\n\nInitial draft',
+  };
+  const nextDraft: ArtifactItem = {
+    ...v1,
+    version: 2,
+    content: '# Pricing Matrix\n\nRevised draft with tiers',
+  };
+
+  const v2 = recordArtifactVersionSnapshot(v1, nextDraft);
+  assert.equal(v2.versions?.length, 2);
+  assert.equal(v2.versions?.[0].version, 1);
+  assert.equal(v2.versions?.[1].version, 2);
+
+  const restored = restoreArtifactVersionSnapshot(v2, 1);
+  assert.equal(restored.version, 1);
+  assert.equal(restored.content, '# Pricing Matrix\n\nInitial draft');
+  assert.equal(restored.versions?.length, 2);
+
+  const promoted = createArtifactFromMessage({
+    id: 'msg-promote-1',
+    role: 'assistant',
+    timestamp: 'Just now',
+    content: '```html\n<section class="card"><h2>Team Plan</h2></section>\n```',
+  });
+  assert.equal(promoted.kind, 'code');
+  assert.equal(promoted.versions?.length, 1);
+
+  const promotedReport = createArtifactFromMessage(
+    {
+      id: 'msg-promote-2',
+      role: 'assistant',
+      timestamp: 'Just now',
+      content: [
+        '## 1. Executive Summary',
+        '- Orbit anchors pricing at $24/seat/mo.',
+        '## 2. Benchmark Table',
+        '| Platform | Price |\n| --- | --- |\n| Orbit | $24 |\n| Manus | $39 |',
+        '## 3. Go-To-Market',
+        '- Launch partner co-marketing.',
+      ].join('\n'),
+    },
+    'Competitive pricing strategy'
+  );
+  assert.equal(promotedReport.kind, 'table');
+  assert.equal(promotedReport.slides, undefined);
+
+  const promotedDocOnly = createArtifactFromMessage(
+    {
+      id: 'msg-promote-2b',
+      role: 'assistant',
+      timestamp: 'Just now',
+      content: [
+        '## 1. Executive Summary',
+        '- Orbit anchors pricing at $24/seat/mo.',
+        '## 2. Strategic Positioning',
+        '- Built-in approval gates prevent accidental sends.',
+        '## 3. Rollout Plan',
+        '- Weeks 1-2 security positioning.',
+      ].join('\n'),
+    },
+    'Competitive pricing memo'
+  );
+  assert.equal(promotedDocOnly.kind, 'document');
+  assert.equal(promotedDocOnly.slides, undefined);
+
+  const promotedDeck = createArtifactFromMessage(
+    {
+      id: 'msg-promote-3',
+      role: 'assistant',
+      timestamp: 'Just now',
+      content: '### Slide 1: Problem\n- Slow manual workflows\n### Slide 2: Solution\n- Split Canvas agent',
+    },
+    'Product Launch Deck'
+  );
+  assert.equal(promotedDeck.kind, 'slides');
+  assert.equal(promotedDeck.slides?.length, 2);
 });
 

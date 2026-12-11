@@ -1,14 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bot,
   CalendarClock,
   Check,
+  Columns3,
   Download,
   ExternalLink,
+  FileDown,
   FileText,
   Folder,
   Loader2,
   Mail,
+  Maximize2,
   MessageSquare,
   Moon,
   Pencil,
@@ -24,12 +28,15 @@ import {
   SlidersHorizontal,
   Sun,
   Trash2,
+  Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { extractEmailsFromResult, ParsedReadTestOutcome } from '../utils/emailFormatter';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import {
   ActiveWorkspaceTask,
+  AgentMode,
   AutomationRule,
   InlineApprovalRequest,
   IntegrationItem,
@@ -40,6 +47,7 @@ import {
   SettingsTab,
   ThemeMode,
   ToastVariant,
+  WorkspaceLayoutMode,
 } from '../types/orbit';
 import {
   ComposioStatusResponse,
@@ -1872,6 +1880,13 @@ export function CommandPaletteModal({
   onOpenAddAutomation,
   onOpenSettingsTab,
   onOpenRequestIntegration,
+  onSetWorkspaceLayout,
+  onSetAgentMode,
+  currentWorkspaceLayout,
+  currentAgentMode,
+  onExportWorkspaceBackup,
+  activeArtifactTitle,
+  onExportActiveArtifact,
 }: {
   recentTasks: RecentTask[];
   libraryFiles: LibraryFile[];
@@ -1886,6 +1901,13 @@ export function CommandPaletteModal({
   onOpenAddAutomation?: () => void;
   onOpenSettingsTab?: (tab: SettingsTab) => void;
   onOpenRequestIntegration?: () => void;
+  onSetWorkspaceLayout?: (layout: WorkspaceLayoutMode) => void;
+  onSetAgentMode?: (mode: AgentMode) => void;
+  currentWorkspaceLayout?: WorkspaceLayoutMode;
+  currentAgentMode?: AgentMode;
+  onExportWorkspaceBackup?: () => void;
+  activeArtifactTitle?: string;
+  onExportActiveArtifact?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -1922,6 +1944,98 @@ export function CommandPaletteModal({
             hint: 'Quick action',
             icon: Plus,
             action: onStartNewTask,
+          },
+        ]
+      : []),
+    ...(onSetWorkspaceLayout
+      ? [
+          {
+            id: 'action-layout-split',
+            label: 'Layout: Split Canvas (Side-by-side)',
+            hint: currentWorkspaceLayout === 'split' ? 'Active' : 'Layout',
+            icon: Columns3,
+            action: () => {
+              onSetWorkspaceLayout('split');
+              onClose();
+            },
+          },
+          {
+            id: 'action-layout-chat',
+            label: 'Layout: Chat only (Full width conversation)',
+            hint: currentWorkspaceLayout === 'chat' ? 'Active' : 'Layout',
+            icon: MessageSquare,
+            action: () => {
+              onSetWorkspaceLayout('chat');
+              onClose();
+            },
+          },
+          {
+            id: 'action-layout-canvas',
+            label: 'Layout: Full Canvas (Expanded artifact view)',
+            hint: currentWorkspaceLayout === 'canvas' ? 'Active' : 'Layout',
+            icon: Maximize2,
+            action: () => {
+              onSetWorkspaceLayout('canvas');
+              onClose();
+            },
+          },
+        ]
+      : []),
+    ...(onSetAgentMode
+      ? [
+          {
+            id: 'action-mode-agent',
+            label: 'Agent Mode: Autonomous Agent (Full tool execution)',
+            hint: currentAgentMode === 'agent' ? 'Active' : 'Mode',
+            icon: Bot,
+            action: () => {
+              onSetAgentMode('agent');
+              onClose();
+            },
+          },
+          {
+            id: 'action-mode-research',
+            label: 'Agent Mode: Deep Research (Deep web synthesis)',
+            hint: currentAgentMode === 'research' ? 'Active' : 'Mode',
+            icon: Search,
+            action: () => {
+              onSetAgentMode('research');
+              onClose();
+            },
+          },
+          {
+            id: 'action-mode-swarm',
+            label: 'Agent Mode: Specialist Swarm (Multi-agent pipeline)',
+            hint: currentAgentMode === 'swarm' ? 'Active' : 'Mode',
+            icon: Users,
+            action: () => {
+              onSetAgentMode('swarm');
+              onClose();
+            },
+          },
+          {
+            id: 'action-mode-fast',
+            label: 'Agent Mode: Fast Mode (Direct quick response)',
+            hint: currentAgentMode === 'fast' ? 'Active' : 'Mode',
+            icon: Zap,
+            action: () => {
+              onSetAgentMode('fast');
+              onClose();
+            },
+          },
+        ]
+      : []),
+    ...(activeArtifactTitle && onExportActiveArtifact
+      ? [
+          {
+            id: 'action-export-artifact',
+            label: `Export current artifact: ${activeArtifactTitle}`,
+            hint: 'Artifact',
+            icon: FileDown,
+            action: () => {
+              onExportActiveArtifact();
+              onClose();
+            },
           },
         ]
       : []),
@@ -1980,6 +2094,20 @@ export function CommandPaletteModal({
             hint: 'Settings',
             icon: SlidersHorizontal,
             action: () => onOpenSettingsTab('preferences'),
+          },
+        ]
+      : []),
+    ...(onExportWorkspaceBackup
+      ? [
+          {
+            id: 'action-export-backup',
+            label: 'Export workspace backup (JSON)',
+            hint: 'Enterprise Data',
+            icon: Download,
+            action: () => {
+              onExportWorkspaceBackup();
+              onClose();
+            },
           },
         ]
       : []),
@@ -2205,7 +2333,15 @@ export function ResetWorkspaceModal({
   );
 }
 
-export function HelpModal({ onClose }: { onClose: () => void }) {
+export function HelpModal({
+  onClose,
+  onOpenLanding,
+  onOpenOnboarding,
+}: {
+  onClose: () => void;
+  onOpenLanding?: () => void;
+  onOpenOnboarding?: () => void;
+}) {
   return (
     <ModalShell
       title="Orbit workspace help"
@@ -2231,11 +2367,37 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           Settings → Privacy & safety.
         </p>
       </div>
-      <div className="mt-5 flex justify-end">
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenOnboarding();
+              }}
+              className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-3 py-2 text-[13px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+            >
+              Replay onboarding
+            </button>
+          )}
+          {onOpenLanding && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenLanding();
+              }}
+              className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-3 py-2 text-[13px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+            >
+              Product overview
+            </button>
+          )}
+        </div>
         <button
           type="button"
           onClick={onClose}
-          className="cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+          className="ml-auto cursor-pointer rounded-xl bg-orbit-cta px-4 py-2 text-[13.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
         >
           Got it
         </button>

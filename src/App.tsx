@@ -4,7 +4,7 @@
  */
 
 import React, { Suspense, useEffect, useRef, useState } from 'react';
-import { AlertCircle, AlertTriangle, Check, MessageSquare, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Check, X } from 'lucide-react';
 import {
   INITIAL_ACTIVE_TASK,
   INITIAL_AUTOMATIONS,
@@ -17,6 +17,7 @@ import {
   INITIAL_PROFILE_SETTINGS,
   INITIAL_RECENT_TASKS,
   INITIAL_SCHEDULES,
+  INITIAL_SKILLS,
   INITIAL_TABS,
 } from './data/orbitSeed';
 import {
@@ -43,15 +44,20 @@ import {
   ToastItem,
   ToastVariant,
   ToolCallItem,
+  WorkspaceLayoutMode,
   WorkspaceNotification,
+  WorkspaceSkill,
+  WorkspaceSkillCategory,
   WorkspaceTab,
 } from './types/orbit';
 import {
   advanceTaskStep,
   applyThemePreference,
+  composePromptWithActiveSkill,
   createAutomationRule,
   createEmptyTabSession,
   createScheduleItem,
+  createWorkspaceSkill,
   finalizeInterruptedSessionMessages,
   findTabIdsWithActiveTask,
   getViewLabel,
@@ -67,6 +73,7 @@ import {
   toggleAutomationInList,
   toggleIntegrationInList,
   toggleScheduleInList,
+  toggleSkillAddedInList,
   updateAutomationRule,
   updateScheduleItem,
   validateWorkspaceUploadFiles,
@@ -96,10 +103,16 @@ import {
   buildUniqueCanvasLibraryFilename,
   buildUniqueUploadedFilename,
   buildUpdatedLiveArtifact,
+  createArtifactFromMessage,
+  deriveWorkspaceTabTitle,
   formatShortWorkspaceDate,
+  isTruncatedPromptPattern,
+  processWorkspaceTitle,
   readBrowserFileAsLibraryFile,
+  recordArtifactVersionSnapshot,
   resolveAttachedDocuments,
   restoreSessionFromRecentTask,
+  sanitizeAutomationSummaryExcerpt,
   upsertRecentTaskFromSession,
 } from './utils/workspaceMemory';
 import {
@@ -115,16 +128,27 @@ import {
   saveWorkspaceToStorage,
 } from './utils/localPersistence';
 import {
+  AppSurface,
+  resolveInitialAppSurface,
+} from './utils/onboardingState';
+import {
   clearLibraryFilePayloads,
   deleteLibraryFilePayload,
   hydrateLibraryFilesWithPayloads,
   loadLibraryFilePayloads,
   saveLibraryFilePayloads,
 } from './utils/fileBlobStore';
+import {
+  createWorkspaceBackup,
+  downloadJsonFile,
+  WorkspaceBackupData,
+} from './utils/workspaceBackup';
 import { getBrowserSupabaseClient } from './utils/supabaseClient';
 import type { SupabaseStatusSummary } from './server/supabaseStore';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { LandingPage } from './components/LandingPage';
+import { OnboardingFlow } from './components/OnboardingFlow';
 import { ViewSuspenseFallback } from './components/Skeletons';
 import { TasksView } from './components/views/TasksView';
 
@@ -185,6 +209,17 @@ function getOrCreateAnonWorkspaceId(): string {
 export default function App() {
   const [anonWorkspaceId] = useState<string>(() => getOrCreateAnonWorkspaceId());
   const [initialSnapshot] = useState(() => loadWorkspaceFromStorage());
+  const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(
+    () => initialSnapshot?.hasCompletedOnboarding === true
+  );
+  const hasCompletedOnboardingRef = useRef(hasCompletedOnboarding);
+  hasCompletedOnboardingRef.current = hasCompletedOnboarding;
+  const [appSurface, setAppSurface] = useState<AppSurface>(() =>
+    resolveInitialAppSurface({
+      snapshot: initialSnapshot,
+      search: typeof window !== 'undefined' ? window.location.search : '',
+    })
+  );
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => {
     const rawTabs =
@@ -195,7 +230,19 @@ export default function App() {
     const defaultView =
       initialSnapshot?.preferenceSettings?.defaultView ??
       INITIAL_PREFERENCE_SETTINGS.defaultView;
-    return resolveInitialLaunchTabs(rawTabs, savedSessions, defaultView);
+    return resolveInitialLaunchTabs(rawTabs, savedSessions, defaultView).map((t) => {
+      if (t.customTitle || t.view !== 'tasks') return t;
+      const sess = savedSessions[t.id];
+      const fallbackPrompt =
+        sess?.messages?.find((m) => m.role === 'user')?.content || sess?.promptValue;
+      if (isTruncatedPromptPattern(t.title)) {
+        return {
+          ...t,
+          title: deriveWorkspaceTabTitle(t.title, fallbackPrompt),
+        };
+      }
+      return t;
+    });
   });
   const [activeTabId, setActiveTabId] = useState<string>(() => {
     const baseTabs =
@@ -286,7 +333,9 @@ export default function App() {
   const messages = currentSession.messages;
   const artifactsById = currentSession.artifactsById;
   const activeArtifact = currentSession.activeArtifact;
-  const canvasMode = Boolean(currentSession.canvasMode);
+  const workspaceLayout: WorkspaceLayoutMode =
+    currentSession.workspaceLayout ?? (currentSession.canvasMode ? 'split' : 'chat');
+  const canvasMode = workspaceLayout !== 'chat';
   const isRunning = Boolean(runningByTab[activeTabId]);
   const isPaused = Boolean(pausedByTab[activeTabId]);
   const isRevisingArtifact = Boolean(revisingByTab[activeTabId]);
@@ -335,6 +384,15 @@ export default function App() {
   );
   const requestedIntegrationsRef = useRef<string[]>(requestedIntegrations);
   requestedIntegrationsRef.current = requestedIntegrations;
+  const [skills, setSkills] = useState<WorkspaceSkill[]>(() =>
+    initialSnapshot?.skills && initialSnapshot.skills.length > 0
+      ? initialSnapshot.skills
+      : INITIAL_SKILLS
+  );
+  const skillsRef = useRef<WorkspaceSkill[]>(skills);
+  skillsRef.current = skills;
+  const [integrationsTab, setIntegrationsTab] = useState<'plugins' | 'skills'>('plugins');
+  const [openCreateSkillSignal, setOpenCreateSkillSignal] = useState(0);
   const [composioStatus, setComposioStatus] = useState<ComposioStatusResponse | null>(null);
   const [composioTools, setComposioTools] = useState<ComposioToolSummary[]>([]);
   const [integrationsStatus, setIntegrationsStatus] =
@@ -434,8 +492,18 @@ export default function App() {
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showResetWorkspaceModal, setShowResetWorkspaceModal] = useState(false);
 
-  const [recentTasks, setRecentTasks] = useState<RecentTask[]>(
-    () => initialRetainedData.recentTasks
+  const [recentTasks, setRecentTasks] = useState<RecentTask[]>(() =>
+    initialRetainedData.recentTasks.map((t) =>
+      isTruncatedPromptPattern(t.title)
+        ? {
+            ...t,
+            title: processWorkspaceTitle(t.title, {
+              fallbackPrompt: t.prompt,
+              maxLength: 42,
+            }),
+          }
+        : t
+    )
   );
   const recentTasksRef = useRef(recentTasks);
   recentTasksRef.current = recentTasks;
@@ -712,11 +780,13 @@ export default function App() {
         libraryFiles,
         integrations,
         requestedIntegrations,
+        skills,
         notifications,
         privacySettings,
         profileSettings,
         preferenceSettings,
         notificationSettings,
+        hasCompletedOnboarding,
       });
       saveWorkspaceToStorage(snapshot);
     }, 300);
@@ -735,11 +805,13 @@ export default function App() {
     libraryFiles,
     integrations,
     requestedIntegrations,
+    skills,
     notifications,
     privacySettings,
     profileSettings,
     preferenceSettings,
     notificationSettings,
+    hasCompletedOnboarding,
   ]);
 
   const syncComposioFromServer = async (probe = false, notifyOnMissing = false) => {
@@ -1037,11 +1109,13 @@ export default function App() {
       libraryFiles: overrides?.libraryFiles ?? libraryFilesRef.current,
       integrations: integrationsRef.current,
       requestedIntegrations: requestedIntegrationsRef.current,
+      skills: skillsRef.current,
       notifications: overrides?.notificationsFeed ?? notificationsRef.current,
       privacySettings: effPrivacy,
       profileSettings: effProfile,
       preferenceSettings: effPreferences,
       notificationSettings: effNotifications,
+      hasCompletedOnboarding: hasCompletedOnboardingRef.current,
     });
     saveWorkspaceToStorage(localSnap);
 
@@ -1369,11 +1443,13 @@ export default function App() {
         libraryFiles: libraryFilesRef.current,
         integrations: integrationsRef.current,
         requestedIntegrations: requestedIntegrationsRef.current,
+        skills: skillsRef.current,
         notifications: notificationsRef.current,
         privacySettings: privacySettingsRef.current,
         profileSettings: profileSettingsRef.current,
         preferenceSettings: preferenceSettingsRef.current,
         notificationSettings: notificationSettingsRef.current,
+        hasCompletedOnboarding: hasCompletedOnboardingRef.current,
       });
       saveWorkspaceToStorage(persisted);
 
@@ -1440,7 +1516,7 @@ export default function App() {
     sources: string[],
     appendUserMessage = true,
     replaceMessageId?: string,
-    options?: { freshSession?: boolean; tabId?: string }
+    options?: { freshSession?: boolean; tabId?: string; skill?: WorkspaceSkill | null }
   ) => {
     const targetTabId = options?.tabId ?? activeTabId;
     clearTabTimers(targetTabId);
@@ -1635,22 +1711,28 @@ export default function App() {
             }
           : {}),
         ...(switchCanvasNow
-          ? { canvasMode: true, rightPaneMode: 'artifact' as const }
+          ? {
+              canvasMode: true,
+              workspaceLayout:
+                prev.workspaceLayout === 'canvas' ? ('canvas' as const) : ('split' as const),
+              rightPaneMode: 'artifact' as const,
+            }
           : freshSession
-          ? { canvasMode: false, rightPaneMode: 'activity' as const }
+          ? {
+              canvasMode: false,
+              workspaceLayout: 'chat' as const,
+              rightPaneMode: 'activity' as const,
+            }
           : {}),
         activeRecentTaskId: conversationTaskId,
       };
     });
 
-    const formattedTabTitle =
-      establishedTitle.length > 22
-        ? `${establishedTitle.slice(0, 22).trimEnd()}…`
-        : establishedTitle;
+    const formattedTabTitle = deriveWorkspaceTabTitle(establishedTitle, promptText);
 
     setTabs((prev) =>
       prev.map((t) =>
-        t.id === targetTabId && t.view === 'tasks'
+        t.id === targetTabId && t.view === 'tasks' && !t.customTitle
           ? { ...t, title: formattedTabTitle }
           : t
       )
@@ -1895,10 +1977,20 @@ export default function App() {
               activeArtifact: updatedArtifact,
             }
           : {}),
-        ...(finishImmediately && wantsCanvas && window.innerWidth >= 1024
-          ? { rightPaneMode: 'artifact' as const }
+        ...(finishImmediately && wantsCanvas
+          ? {
+              canvasMode: true,
+              workspaceLayout:
+                prev.workspaceLayout === 'canvas' ? ('canvas' as const) : ('split' as const),
+              rightPaneMode: 'artifact' as const,
+            }
           : switchCanvasNow
-          ? { canvasMode: true, rightPaneMode: 'artifact' as const }
+          ? {
+              canvasMode: true,
+              workspaceLayout:
+                prev.workspaceLayout === 'canvas' ? ('canvas' as const) : ('split' as const),
+              rightPaneMode: 'artifact' as const,
+            }
           : {}),
       }));
       clearTabTimers(targetTabId);
@@ -1943,7 +2035,9 @@ export default function App() {
         },
         body: JSON.stringify({
           stream: true,
-          prompt: promptText,
+          prompt: options?.skill
+            ? composePromptWithActiveSkill(promptText, options.skill)
+            : promptText,
           mode: tabSnap.agentMode,
           responseTone,
           useTaskHistory: useHistory,
@@ -2182,16 +2276,19 @@ export default function App() {
     promptText: string,
     sources: string[],
     targetTabId: string,
-    modeOverride?: AgentMode
+    modeOverride?: AgentMode,
+    activeSkill?: WorkspaceSkill | null
   ) => {
     updateTabSession(targetTabId, (s) => ({
       ...s,
       promptValue: '',
       attachedFiles: [],
+      activeSkillId: null,
       ...(modeOverride ? { agentMode: modeOverride } : {}),
     }));
     void startStreamingTurn(promptText, sources, true, undefined, {
       tabId: targetTabId,
+      skill: activeSkill,
     });
   };
 
@@ -2278,12 +2375,15 @@ export default function App() {
     const rawPrompt = (overridePrompt ?? promptValue).trim();
     if (!rawPrompt) return;
     const sources = options?.sources ? [...options.sources] : [...attachedFiles];
+    const activeSkill = currentSession.activeSkillId
+      ? skillsRef.current.find((s) => s.id === currentSession.activeSkillId) ?? null
+      : null;
 
     if (options?.mode) {
       updateTabSession(activeTabId, (s) => ({ ...s, agentMode: options.mode! }));
     }
 
-    dispatchPromptImmediately(rawPrompt, sources, activeTabId, options?.mode);
+    dispatchPromptImmediately(rawPrompt, sources, activeTabId, options?.mode, activeSkill);
   };
 
   const handleSteerRun = (instruction: string) => {
@@ -2301,7 +2401,10 @@ export default function App() {
     updateTabSession(targetTabId, (s) => ({ ...s, sessionDirty: true }));
 
     if (integrationsStatus?.geminiConfigured === false) {
-      const updated = reviseArtifactContent(targetArtifact, clean);
+      const updated = recordArtifactVersionSnapshot(
+        targetArtifact,
+        reviseArtifactContent(targetArtifact, clean)
+      );
       updateTabSession(targetTabId, (prev) => ({
         ...prev,
         activeArtifact: updated,
@@ -2367,7 +2470,10 @@ export default function App() {
       }
 
       if (data?.fallback && !data?.error) {
-        const updated = reviseArtifactContent(targetArtifact, clean);
+        const updated = recordArtifactVersionSnapshot(
+          targetArtifact,
+          reviseArtifactContent(targetArtifact, clean)
+        );
         updateTabSession(targetTabId, (prev) => ({
           ...prev,
           activeArtifact: updated,
@@ -2416,6 +2522,57 @@ export default function App() {
     pushToast('Agent run stopped', undefined, 'warning');
   };
 
+  const handleRenameRecentTask = (taskId: string, nextTitle: string) => {
+    const cleaned = processWorkspaceTitle(nextTitle, { maxLength: 48 });
+    setRecentTasks((prev) =>
+      prev.map((t) => (t.id === taskId ? { ...t, title: cleaned } : t))
+    );
+    const matchingTabIds = findTabIdsWithActiveTask(sessionsRef.current, taskId);
+    for (const tid of matchingTabIds) {
+      updateTabSession(tid, (prev) => ({
+        ...prev,
+        activeTask: { ...prev.activeTask, title: cleaned },
+      }));
+    }
+    if (matchingTabIds.length > 0) {
+      const affected = new Set(matchingTabIds);
+      const shortTabTitle = deriveWorkspaceTabTitle(cleaned);
+      setTabs((prev) =>
+        prev.map((t) =>
+          affected.has(t.id) && t.view === 'tasks' && !t.customTitle
+            ? { ...t, title: shortTabTitle }
+            : t
+        )
+      );
+    }
+    pushToast('Task renamed', cleaned);
+  };
+
+  const handleDeleteRecentTask = (taskId: string) => {
+    const matchingTabIds = findTabIdsWithActiveTask(sessionsRef.current, taskId);
+    for (const tid of matchingTabIds) {
+      clearTabTimers(tid);
+      abortByTabRef.current[tid]?.abort();
+      abortByTabRef.current[tid] = null;
+      pausedByTabRef.current[tid] = false;
+      setPausedByTab((prev) => ({ ...prev, [tid]: false }));
+      setRunningByTab((prev) => ({ ...prev, [tid]: false }));
+      updateTabSession(tid, (prev) => createEmptyTabSession(prev.agentMode));
+    }
+    if (matchingTabIds.length > 0) {
+      const affectedSet = new Set(matchingTabIds);
+      setTabs((prev) =>
+        prev.map((t) =>
+          affectedSet.has(t.id) && t.view === 'tasks'
+            ? { ...t, title: 'Orbit', customTitle: undefined }
+            : t
+        )
+      );
+    }
+    setRecentTasks((prev) => prev.filter((t) => t.id !== taskId));
+    pushToast('Removed task from history');
+  };
+
   const handleSelectRecentTask = (task: RecentTask) => {
     const resolution = resolveTabForRecentTask({
       tabs: tabsRef.current,
@@ -2434,8 +2591,8 @@ export default function App() {
     }
 
     const restored = restoreSessionFromRecentTask(task, privacySettings);
-    const shortTitle =
-      task.title.length > 22 ? `${task.title.slice(0, 19).trim()}...` : task.title;
+    const shortTitle = deriveWorkspaceTabTitle(task.title, task.prompt);
+    const initialLayout: WorkspaceLayoutMode = restored.activeArtifact ? 'split' : 'chat';
 
     if (resolution.action === 'reuse-active') {
       const targetTabId = resolution.tabId;
@@ -2460,6 +2617,8 @@ export default function App() {
         activeArtifact: restored.activeArtifact,
         activeTask: restored.activeTask,
         agentMode: restored.agentMode,
+        canvasMode: Boolean(restored.activeArtifact),
+        workspaceLayout: initialLayout,
         rightPaneMode: restored.rightPaneMode,
       }));
       setTabs((prev) =>
@@ -2489,6 +2648,8 @@ export default function App() {
       activeArtifact: restored.activeArtifact,
       activeTask: restored.activeTask,
       agentMode: restored.agentMode,
+      canvasMode: Boolean(restored.activeArtifact),
+      workspaceLayout: initialLayout,
       rightPaneMode: restored.rightPaneMode,
     };
     sessionsRef.current = {
@@ -3137,6 +3298,8 @@ export default function App() {
     setIntegrations(INITIAL_INTEGRATIONS);
     requestedIntegrationsRef.current = [];
     setRequestedIntegrations([]);
+    skillsRef.current = INITIAL_SKILLS;
+    setSkills(INITIAL_SKILLS);
     setRecentTasks(INITIAL_RECENT_TASKS);
     setNotifications(INITIAL_NOTIFICATIONS);
     setPrivacySettings(INITIAL_PRIVACY_SETTINGS);
@@ -3168,6 +3331,77 @@ export default function App() {
     void syncIntegrationsStatus();
     void syncComposioFromServer(false, false);
     pushToast('Workspace reset to defaults');
+  };
+
+  const handleExportWorkspaceBackup = () => {
+    const backup = createWorkspaceBackup({
+      tasks: recentTasks,
+      libraryFiles,
+      schedules,
+      automations,
+      preferences: preferenceSettings,
+      profile: profileSettings,
+    });
+    const filename = `orbit-workspace-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    downloadJsonFile(filename, backup);
+    pushToast('Workspace backup exported', `Saved snapshot to ${filename}`);
+  };
+
+  const handleImportWorkspaceBackup = (data: WorkspaceBackupData) => {
+    if (data.tasks && data.tasks.length > 0) {
+      setRecentTasks(data.tasks);
+    }
+    if (data.libraryFiles && data.libraryFiles.length > 0) {
+      setLibraryFiles(data.libraryFiles);
+    }
+    if (data.schedules && data.schedules.length > 0) {
+      setSchedules(data.schedules);
+    }
+    if (data.automations && data.automations.length > 0) {
+      setAutomations(data.automations);
+    }
+    if (data.preferences) {
+      setPreferenceSettings(data.preferences);
+    }
+    if (data.profile) {
+      setProfileSettings(data.profile);
+    }
+    pushToast(
+      'Backup restored',
+      `Imported ${data.tasks.length} tasks and ${data.libraryFiles.length} files.`
+    );
+  };
+
+  const handleDownloadActiveArtifact = () => {
+    if (!activeArtifact) return;
+    const blob = new Blob([activeArtifact.content], {
+      type: 'text/markdown;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    const safeTitle = activeArtifact.title.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+    anchor.download = `${safeTitle || 'artifact'}.md`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    pushToast('Artifact downloaded', `Saved ${anchor.download}`);
+  };
+
+  const handleSetWorkspaceLayout = (layout: WorkspaceLayoutMode) => {
+    updateTabSession(activeTabId, (prev) => ({
+      ...prev,
+      workspaceLayout: layout,
+      canvasMode: layout !== 'chat',
+    }));
+  };
+
+  const handleSetAgentMode = (mode: AgentMode) => {
+    updateTabSession(activeTabId, (prev) => ({
+      ...prev,
+      agentMode: mode,
+    }));
   };
 
   const dispatchApprovalMessage = async (
@@ -3372,18 +3606,22 @@ export default function App() {
   const handleOpenRunInCanvas = (entry: AutomationRunLogEntry) => {
     const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const artifactId = `art-run-${Date.now()}`;
+    const cleanRunTitle = processWorkspaceTitle(entry.title || 'Automation run output', {
+      maxLength: 48,
+    });
+    const cleanSummary = sanitizeAutomationSummaryExcerpt(entry.summary, 1200);
     const artifact: ArtifactItem = {
       id: artifactId,
-      title: entry.title || 'Automation run output',
+      title: cleanRunTitle,
       kind: 'document',
       version: 1,
       updatedAt: entry.executedAtLabel || 'Just now',
-      content: `# ${entry.title}\n\n**Trigger / Cadence:** ${entry.triggerOrCadence}  \n**Executed:** ${entry.executedAtLabel}\n\n${entry.summary}`,
+      content: `# ${cleanRunTitle}\n\n**Trigger / Cadence:** ${entry.triggerOrCadence}  \n**Executed:** ${entry.executedAtLabel}\n\n${cleanSummary}`,
     };
     const msg: ChatMessage = {
       id: `msg-run-${Date.now()}`,
       role: 'assistant',
-      content: `Opened **${entry.title}** output in Canvas.`,
+      content: `Opened **${cleanRunTitle}** output in Canvas.`,
       timestamp: entry.executedAtLabel || 'Just now',
       artifactId,
       attachedSources: entry.sources,
@@ -3395,20 +3633,20 @@ export default function App() {
       artifactsById: { [artifactId]: artifact },
       activeArtifact: artifact,
       canvasMode: true,
+      workspaceLayout: 'split',
       rightPaneMode: 'artifact',
       activeTask: {
         ...INITIAL_ACTIVE_TASK,
         id: `task-run-${Date.now()}`,
-        title: entry.title,
+        title: cleanRunTitle,
         category: entry.kind === 'schedule' ? 'Scheduled run' : 'Automation output',
         sourcesCount: entry.sources?.length || 1,
         requiresReview: false,
-        outputSummary: entry.summary,
+        outputSummary: cleanSummary,
         steps: INITIAL_ACTIVE_TASK.steps.map((s) => ({ ...s, status: 'completed' })),
       },
     };
-    const tabTitle =
-      entry.title.length > 22 ? `${entry.title.slice(0, 19).trim()}...` : entry.title;
+    const tabTitle = deriveWorkspaceTabTitle(cleanRunTitle);
     sessionsRef.current = { ...sessionsRef.current, [newId]: nextSession };
     setSessionsByTabId((prev) => ({ ...prev, [newId]: nextSession }));
     setTabs((prev) => [...prev, { id: newId, title: tabTitle, view: 'tasks' }]);
@@ -3427,10 +3665,134 @@ export default function App() {
     }
   };
 
-  const showFloatingFeedback =
-    (activeView === 'tasks' && messages.length === 0) ||
-    activeView === 'automations' ||
-    activeView === 'library';
+  const markOnboardingComplete = () => {
+    hasCompletedOnboardingRef.current = true;
+    setHasCompletedOnboarding(true);
+  };
+
+  const launchWorkspaceSurface = (launchOptions?: {
+    prompt?: string;
+    mode?: AgentMode;
+    canvasMode?: boolean;
+  }) => {
+    markOnboardingComplete();
+    setAppSurface('workspace');
+
+    if (launchOptions?.prompt) {
+      const targetTabId = activeTabIdRef.current;
+      const currentSess = sessionsRef.current[targetTabId];
+      const needsFreshTab =
+        currentSess &&
+        (currentSess.messages.length > 0 || Boolean(currentSess.activeRecentTaskId));
+
+      let runTabId = targetTabId;
+      if (needsFreshTab) {
+        runTabId = `tab-${Date.now()}`;
+        const freshSess = createEmptyTabSession(
+          launchOptions.mode ?? currentSess?.agentMode ?? 'agent'
+        );
+        freshSess.canvasMode = Boolean(launchOptions.canvasMode);
+        freshSess.workspaceLayout = launchOptions.canvasMode ? 'split' : 'chat';
+        sessionsRef.current = { ...sessionsRef.current, [runTabId]: freshSess };
+        setSessionsByTabId((prev) => ({ ...prev, [runTabId]: freshSess }));
+        setTabs((prev) => [...prev, { id: runTabId, title: 'Orbit', view: 'tasks' }]);
+        setActiveTabId(runTabId);
+      } else {
+        setTabs((prev) =>
+          prev.map((t) => (t.id === runTabId ? { ...t, view: 'tasks' } : t))
+        );
+        updateTabSession(runTabId, (prev) => ({
+          ...prev,
+          canvasMode: Boolean(launchOptions.canvasMode),
+          workspaceLayout: launchOptions.canvasMode ? 'split' : 'chat',
+          ...(launchOptions.mode ? { agentMode: launchOptions.mode } : {}),
+        }));
+      }
+
+      dispatchPromptImmediately(
+        launchOptions.prompt,
+        [],
+        runTabId,
+        launchOptions.mode
+      );
+    }
+  };
+
+  const handleCompleteOnboarding = (result: {
+    profile: ProfileSettings;
+    privacy: PrivacySettings;
+    preferences: PreferenceSettings;
+    initialPrompt: string;
+    initialMode: AgentMode;
+    launchInCanvas: boolean;
+    runImmediately: boolean;
+  }) => {
+    markOnboardingComplete();
+    setProfileSettings(result.profile);
+    setPrivacySettings(result.privacy);
+    setPreferenceSettings(result.preferences);
+    void flushWorkspacePersistence({
+      profile: result.profile,
+      privacy: result.privacy,
+      preferences: result.preferences,
+    });
+
+    if (result.runImmediately && result.initialPrompt) {
+      launchWorkspaceSurface({
+        prompt: result.initialPrompt,
+        mode: result.initialMode,
+        canvasMode: result.launchInCanvas,
+      });
+    } else {
+      setAppSurface('workspace');
+      navigateToView(result.preferences.defaultView);
+      if (result.initialPrompt) {
+        updateTabSession(activeTabIdRef.current, (prev) => ({
+          ...prev,
+          promptValue: result.initialPrompt,
+          agentMode: result.initialMode,
+          canvasMode: result.launchInCanvas,
+          workspaceLayout: result.launchInCanvas ? 'split' : 'chat',
+        }));
+      }
+    }
+    pushToast('Workspace ready', `Welcome to Orbit, ${result.profile.fullName}`);
+  };
+
+  const activeLogoVariant = preferenceSettings.logoStyle ?? 'nexus';
+
+  if (appSurface === 'landing') {
+    return (
+      <LandingPage
+        theme={preferenceSettings.theme}
+        logoVariant={activeLogoVariant}
+        hasCompletedOnboarding={hasCompletedOnboarding}
+        onToggleTheme={() =>
+          setPreferenceSettings((prev) => ({
+            ...prev,
+            theme: prev.theme === 'dark' ? 'light' : 'dark',
+          }))
+        }
+        onStartOnboarding={() => setAppSurface('onboarding')}
+        onEnterWorkspace={(opts) => launchWorkspaceSurface(opts)}
+      />
+    );
+  }
+
+  if (appSurface === 'onboarding') {
+    return (
+      <OnboardingFlow
+        initialProfile={profileSettings}
+        initialPrivacy={privacySettings}
+        initialPreferences={preferenceSettings}
+        libraryFiles={libraryFiles}
+        onUploadFiles={(files) => handleUploadLibraryFiles(files)}
+        onBackToLanding={() => setAppSurface('landing')}
+        onSkipToWorkspace={() => launchWorkspaceSurface()}
+        onComplete={handleCompleteOnboarding}
+      />
+    );
+  }
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-orbit-canvas text-orbit-ink transition-colors duration-200">
@@ -3443,7 +3805,10 @@ export default function App() {
           recentTasks={recentTasks}
           activeRecentTaskId={activeRecentTaskId}
           onSelectRecentTask={handleSelectRecentTask}
+          onRenameRecentTask={handleRenameRecentTask}
+          onDeleteRecentTask={handleDeleteRecentTask}
           onViewAllTasks={() => setShowAllTasksModal(true)}
+          logoVariant={activeLogoVariant}
         />
       </div>
 
@@ -3464,10 +3829,13 @@ export default function App() {
               recentTasks={recentTasks}
               activeRecentTaskId={activeRecentTaskId}
               onSelectRecentTask={handleSelectRecentTask}
+              onRenameRecentTask={handleRenameRecentTask}
+              onDeleteRecentTask={handleDeleteRecentTask}
               onViewAllTasks={() => {
                 setMobileNavOpen(false);
                 setShowAllTasksModal(true);
               }}
+              logoVariant={activeLogoVariant}
             />
             <button
               type="button"
@@ -3508,6 +3876,9 @@ export default function App() {
           onOpenFeedback={() => setShowFeedbackModal(true)}
           onResetWorkspace={() => setShowResetWorkspaceModal(true)}
           onOpenMobileNav={() => setMobileNavOpen(true)}
+          logoVariant={activeLogoVariant}
+          onOpenLanding={() => setAppSurface('landing')}
+          onOpenOnboarding={() => setAppSurface('onboarding')}
         />
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -3592,28 +3963,79 @@ export default function App() {
               artifactsById={artifactsById}
               activeArtifact={activeArtifact}
               canvasMode={canvasMode}
-              onToggleCanvasMode={() => {
+              workspaceLayout={workspaceLayout}
+              onChangeWorkspaceLayout={(nextLayout) => {
                 updateTabSession(activeTabId, (prev) => ({
                   ...prev,
-                  canvasMode: !prev.canvasMode,
-                  rightPaneMode: !prev.canvasMode ? 'artifact' : 'activity',
+                  workspaceLayout: nextLayout,
+                  canvasMode: nextLayout !== 'chat',
+                  rightPaneMode: nextLayout === 'chat' ? 'activity' : 'artifact',
                 }));
+              }}
+              onToggleCanvasMode={() => {
+                updateTabSession(activeTabId, (prev) => {
+                  const curLayout: WorkspaceLayoutMode =
+                    prev.workspaceLayout ?? (prev.canvasMode ? 'split' : 'chat');
+                  const nextLayout: WorkspaceLayoutMode =
+                    curLayout === 'chat' ? 'split' : 'chat';
+                  return {
+                    ...prev,
+                    workspaceLayout: nextLayout,
+                    canvasMode: nextLayout !== 'chat',
+                    rightPaneMode: nextLayout === 'chat' ? 'activity' : 'artifact',
+                  };
+                });
               }}
               onOpenArtifact={(artifactId) => {
                 updateTabSession(activeTabId, (prev) => ({
                   ...prev,
                   activeArtifact: prev.artifactsById[artifactId] ?? prev.activeArtifact,
                   canvasMode: true,
+                  workspaceLayout:
+                    prev.workspaceLayout === 'canvas' ? 'canvas' : 'split',
                   rightPaneMode: 'artifact',
                 }));
               }}
-              onUpdateArtifact={(updated) => {
+              onOpenMessageInCanvas={(message, suggestedTitle) => {
+                const created = createArtifactFromMessage(message, suggestedTitle);
                 updateTabSession(activeTabId, (prev) => ({
                   ...prev,
                   sessionDirty: true,
-                  activeArtifact: updated,
-                  artifactsById: { ...prev.artifactsById, [updated.id]: updated },
+                  activeArtifact: created,
+                  artifactsById: { ...prev.artifactsById, [created.id]: created },
+                  messages: prev.messages.map((m) =>
+                    m.id === message.id ? { ...m, artifactId: created.id } : m
+                  ),
+                  canvasMode: true,
+                  workspaceLayout:
+                    prev.workspaceLayout === 'canvas' ? 'canvas' : 'split',
+                  rightPaneMode: 'artifact',
                 }));
+                pushToast('Opened in Canvas', created.title);
+              }}
+              onUpdateArtifact={(updated) => {
+                updateTabSession(activeTabId, (prev) => {
+                  const previous =
+                    prev.artifactsById[updated.id] ?? prev.activeArtifact;
+                  const withSnapshot =
+                    updated.content !== previous?.content &&
+                    updated.version === previous?.version &&
+                    !updated.updatedAt.startsWith('Restored ')
+                      ? recordArtifactVersionSnapshot(previous, {
+                          ...updated,
+                          version: (previous?.version ?? updated.version) + 1,
+                        })
+                      : recordArtifactVersionSnapshot(previous, updated);
+                  return {
+                    ...prev,
+                    sessionDirty: true,
+                    activeArtifact: withSnapshot,
+                    artifactsById: {
+                      ...prev.artifactsById,
+                      [withSnapshot.id]: withSnapshot,
+                    },
+                  };
+                });
               }}
               onReviseArtifact={(instruction) => {
                 void handleReviseArtifact(instruction);
@@ -3626,8 +4048,31 @@ export default function App() {
               onShareCurrentTask={() =>
                 handleShareTaskOrArtifact(activeArtifact, 'Workspace link')
               }
-              onOpenIntegrations={() => navigateToView('integrations')}
+              onOpenIntegrations={() => {
+                setIntegrationsTab('plugins');
+                navigateToView('integrations');
+              }}
+              onOpenSkillsView={(opts) => {
+                setIntegrationsTab('skills');
+                if (opts?.openCreate) {
+                  setOpenCreateSkillSignal((n) => n + 1);
+                }
+                navigateToView('integrations');
+              }}
+              onOpenLibrary={() => navigateToView('library')}
+              onToggleIntegration={(id) =>
+                setIntegrations((prev) => toggleIntegrationInList(prev, id))
+              }
               onConnectIntegration={handleConnectIntegrationById}
+              onSelectRecentTask={handleSelectRecentTask}
+              skills={skills}
+              activeSkillId={currentSession.activeSkillId ?? null}
+              onSelectSkill={(skill) => {
+                updateTabSession(activeTabId, (prev) => ({
+                  ...prev,
+                  activeSkillId: skill ? skill.id : null,
+                }));
+              }}
               onScheduleFromTask={(title, prompt) => {
                 setEditingSchedule(null);
                 setScheduleDraftTitle(title);
@@ -3642,6 +4087,7 @@ export default function App() {
               profile={profileSettings}
               onNotify={pushToast}
               supabaseToken={supabaseToken}
+              logoVariant={activeLogoVariant}
               isLoading={shouldShowTasksSkeleton(
                 {
                   initializing: isWorkspaceInitializing,
@@ -3847,6 +4293,10 @@ export default function App() {
             <Suspense fallback={<ViewSuspenseFallback label="Loading Integrations..." />}>
               <IntegrationsView
                 integrations={integrations}
+                skills={skills}
+                activeTab={integrationsTab}
+                onChangeTab={setIntegrationsTab}
+                openCreateSkillSignal={openCreateSkillSignal}
                 backendStatus={integrationsStatus}
                 requestedIntegrations={requestedIntegrations}
                 onToggleIntegration={(id) =>
@@ -3856,6 +4306,33 @@ export default function App() {
                 onOpenRequestIntegration={() =>
                   setShowRequestIntegrationModal(true)
                 }
+                onToggleSkillAdded={(skillId) => {
+                  setSkills((prev) => toggleSkillAddedInList(prev, skillId));
+                }}
+                onCreateSkill={(input: {
+                  name: string;
+                  description: string;
+                  category: Exclude<WorkspaceSkillCategory, 'All'>;
+                  promptTemplate: string;
+                  recommendedMode?: AgentMode;
+                  canvasPreferred?: boolean;
+                }) => {
+                  const created = createWorkspaceSkill(input);
+                  setSkills((prev) => [created, ...prev]);
+                  pushToast('Skill created', created.name);
+                }}
+                onUseSkill={(skill) => {
+                  updateTabSession(activeTabId, (prev) => ({
+                    ...prev,
+                    activeSkillId: skill.id,
+                    agentMode: skill.recommendedMode,
+                    ...(skill.canvasPreferred
+                      ? { canvasMode: true, workspaceLayout: 'split' as WorkspaceLayoutMode }
+                      : {}),
+                  }));
+                  navigateToView('tasks');
+                  pushToast('Skill active in chat', skill.name);
+                }}
               />
             </Suspense>
           )}
@@ -3904,6 +4381,9 @@ export default function App() {
                 onSupabaseSignOut={handleSupabaseSignOut}
                 onSupabaseSyncNow={() => saveCloudWorkspaceNow(supabaseToken, false)}
                 onFlushSettings={flushWorkspacePersistence}
+                onExportBackup={handleExportWorkspaceBackup}
+                onImportBackup={handleImportWorkspaceBackup}
+                onResetWorkspace={() => setShowResetWorkspaceModal(true)}
               />
             </Suspense>
           )}
@@ -3913,7 +4393,7 @@ export default function App() {
         {toasts.length > 0 && (
           <div
             aria-live="polite"
-            className="pointer-events-none fixed top-[56px] left-3 right-3 z-40 flex flex-col gap-2 sm:left-1/2 sm:right-auto sm:top-1.5 sm:w-auto sm:max-w-[520px] sm:-translate-x-1/2 sm:items-center"
+            className="pointer-events-none fixed top-[56px] left-3 right-3 z-40 flex flex-col gap-2 sm:top-auto sm:left-auto sm:bottom-5 sm:right-5 sm:w-auto sm:max-w-[440px] sm:items-end"
           >
             {toasts.map((item, idx) => {
               const variant = resolveToastVariant(
@@ -3974,17 +4454,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Bottom-Right Floating Feedback Pill */}
-        {showFloatingFeedback && (
-          <button
-            type="button"
-            onClick={() => setShowFeedbackModal(true)}
-            className="fixed right-5 bottom-4 z-30 hidden cursor-pointer items-center gap-2 rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13px] font-medium text-orbit-ink shadow-sm transition-colors hover:bg-orbit-sidebar sm:inline-flex"
-          >
-            <MessageSquare className="h-3.5 w-3.5 text-orbit-muted" />
-            <span>Feedback</span>
-          </button>
-        )}
       </div>
 
       {/* Modals */}
@@ -4220,35 +4689,7 @@ export default function App() {
         <AllTasksModal
           tasks={recentTasks}
           onSelectTask={handleSelectRecentTask}
-          onDeleteTask={(taskId) => {
-            const matchingTabIds = findTabIdsWithActiveTask(
-              sessionsRef.current,
-              taskId
-            );
-            for (const tid of matchingTabIds) {
-              clearTabTimers(tid);
-              abortByTabRef.current[tid]?.abort();
-              abortByTabRef.current[tid] = null;
-              pausedByTabRef.current[tid] = false;
-              setPausedByTab((prev) => ({ ...prev, [tid]: false }));
-              setRunningByTab((prev) => ({ ...prev, [tid]: false }));
-              updateTabSession(tid, (prev) =>
-                createEmptyTabSession(prev.agentMode)
-              );
-            }
-            if (matchingTabIds.length > 0) {
-              const affectedSet = new Set(matchingTabIds);
-              setTabs((prev) =>
-                prev.map((t) =>
-                  affectedSet.has(t.id) && t.view === 'tasks'
-                    ? { ...t, title: 'Orbit' }
-                    : t
-                )
-              );
-            }
-            setRecentTasks((prev) => prev.filter((t) => t.id !== taskId));
-            pushToast('Removed task from history');
-          }}
+          onDeleteTask={handleDeleteRecentTask}
           onClose={() => setShowAllTasksModal(false)}
         />
       )}
@@ -4269,6 +4710,13 @@ export default function App() {
               theme: prev.theme === 'dark' ? 'light' : 'dark',
             }))
           }
+          onSetWorkspaceLayout={handleSetWorkspaceLayout}
+          onSetAgentMode={handleSetAgentMode}
+          currentWorkspaceLayout={workspaceLayout}
+          currentAgentMode={agentMode}
+          onExportWorkspaceBackup={handleExportWorkspaceBackup}
+          activeArtifactTitle={activeArtifact?.title}
+          onExportActiveArtifact={handleDownloadActiveArtifact}
           onOpenCreateSchedule={() => {
             navigateToView('automations');
             setEditingSchedule(null);
@@ -4299,7 +4747,13 @@ export default function App() {
         />
       )}
 
-      {showHelpModal && <HelpModal onClose={() => setShowHelpModal(false)} />}
+      {showHelpModal && (
+        <HelpModal
+          onClose={() => setShowHelpModal(false)}
+          onOpenLanding={() => setAppSurface('landing')}
+          onOpenOnboarding={() => setAppSurface('onboarding')}
+        />
+      )}
     </div>
   );
 }

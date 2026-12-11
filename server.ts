@@ -67,6 +67,15 @@ import type {
   AutomationRule,
   ScheduleItem,
 } from './src/types/orbit.ts';
+import {
+  AVAILABLE_MODELS,
+  DEFAULT_LOCAL_MEMORIES,
+  INITIAL_PROVIDER_HEALTH,
+  SEEDED_MCP_EXECUTIONS,
+  compressContext,
+  extractCandidateFacts,
+  routeModel,
+} from './src/utils/orbitEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -449,6 +458,76 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     return res.json({ ok: true, port: PORT });
+  });
+
+  // =========================================================================
+  // Orbit Engine: Auto-Router, Local Memory, Failover & Context Compression API
+  // =========================================================================
+
+  app.get('/api/engine/status', (_req: Request, res: Response) => {
+    const hasGeminiKey = Boolean((process.env.GEMINI_API_KEY ?? '').trim());
+    return res.json({
+      ok: true,
+      engine: 'Orbit Engine v2.0 (Local-First Frontier Router)',
+      capabilities: [
+        'auto_model_routing',
+        'cross_chat_local_memory',
+        'failover_outage_guard',
+        'safe_mcp_supervision',
+        'context_compression_bandwidth_saver',
+      ],
+      geminiConfigured: hasGeminiKey,
+      availableModels: AVAILABLE_MODELS,
+      providerHealth: INITIAL_PROVIDER_HEALTH,
+      activeMemoryCount: DEFAULT_LOCAL_MEMORIES.length,
+      bandwidthSaverActive: true,
+    });
+  });
+
+  app.post('/api/engine/route', (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      return res.status(400).json({ ok: false, error: 'Prompt is required for model routing evaluation.' });
+    }
+    const attachedFilesCount = typeof body.attachedFilesCount === 'number' ? body.attachedFilesCount : 0;
+    const routingPreference = (body.routingPreference as 'auto' | 'always_fast' | 'always_reasoning' | 'prefer_local') || 'auto';
+    const decision = routeModel(prompt, { attachedFilesCount, routingPreference });
+    return res.json({ ok: true, decision });
+  });
+
+  app.post('/api/engine/compress', (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const messages = Array.isArray(body.messages)
+      ? (body.messages as Array<{ role: string; content: string }>)
+      : [];
+    const aggressive = body.aggressive === true;
+    const { compressedMessages, metrics } = compressContext(messages, { aggressive });
+    return res.json({ ok: true, compressedMessages, metrics });
+  });
+
+  app.get('/api/engine/memories', (_req: Request, res: Response) => {
+    return res.json({ ok: true, memories: DEFAULT_LOCAL_MEMORIES });
+  });
+
+  app.post('/api/engine/memories/extract', (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const text = typeof body.text === 'string' ? body.text : '';
+    const extracted = extractCandidateFacts(text);
+    return res.json({ ok: true, extracted });
+  });
+
+  app.get('/api/engine/mcp/executions', (_req: Request, res: Response) => {
+    return res.json({ ok: true, executions: SEEDED_MCP_EXECUTIONS });
   });
 
   // =========================================================================

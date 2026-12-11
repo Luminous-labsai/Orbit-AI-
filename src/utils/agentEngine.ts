@@ -13,6 +13,7 @@ import type {
   ToolCallItem,
 } from '../types/orbit.ts';
 import { selectSwarmRoster } from './swarmRoster.ts';
+import { processWorkspaceTitle } from './workspaceMemory.ts';
 
 export interface MarkdownBlock {
   type: 'heading' | 'paragraph' | 'list' | 'ordered-list' | 'blockquote' | 'hr' | 'code' | 'table';
@@ -347,6 +348,10 @@ export interface PlannedAgentTurn {
   recentTask: RecentTask;
 }
 
+export function deriveConciseTaskTitle(prompt: string, maxLength = 42): string {
+  return processWorkspaceTitle(prompt, { maxLength });
+}
+
 export function planAgentTurn(params: {
   prompt: string;
   mode: AgentMode;
@@ -400,14 +405,7 @@ export function planAgentTurn(params: {
     ((mentionsExternalApp && hasWriteVerb) ||
       /\b(send|share|post)\b.*\b(to|in|on|via)\b/.test(lower));
 
-  const sanitizedPrompt = cleanPrompt
-    .replace(/[\r\n`]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const shortTitle =
-    sanitizedPrompt.length > 36
-      ? `${sanitizedPrompt.slice(0, 33).trim()}...`
-      : sanitizedPrompt;
+  const shortTitle = deriveConciseTaskTitle(cleanPrompt);
 
   const artifactId = `artifact-${Date.now()}`;
   const version = (params.existingArtifact?.version ?? 0) + 1;

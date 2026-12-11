@@ -14,13 +14,18 @@ import {
   FileSpreadsheet,
   FileText,
   FolderPlus,
+  History,
   Loader2,
+  Monitor,
   Play,
   Presentation,
   Printer,
+  RotateCcw,
   Send,
   Share2,
+  Smartphone,
   Table2,
+  Tablet,
   Terminal,
   X,
 } from 'lucide-react';
@@ -31,6 +36,7 @@ import {
   extractPrimaryCodeBlock,
   parseSlidesFromMarkdown,
   parseTableFromMarkdown,
+  restoreArtifactVersionSnapshot,
   serializeSlidesToMarkdown,
 } from '../utils/workspaceMemory';
 import { formatShortTimestamp } from '../utils/schedulerEngine';
@@ -39,7 +45,7 @@ function formatArtifactUpdatedLabel(updatedAt: string, isRevising: boolean): str
   if (isRevising) return 'Revising with Gemini...';
   const clean = (updatedAt || '').trim();
   if (!clean) return 'Updated just now';
-  if (/^(Generating|Revising|Updated|Ready|Edited)/i.test(clean)) {
+  if (/^(Generating|Revising|Updated|Ready|Edited|Opened|Restored|Saved)/i.test(clean)) {
     return clean;
   }
   if (/^\d{4}-\d{2}-\d{2}T/.test(clean)) {
@@ -94,20 +100,51 @@ export function ArtifactCanvasPane({
     durationMs: number;
     error?: string;
   } | null>(null);
-  const [showHtmlPreview, setShowHtmlPreview] = useState(false);
+  const [showHtmlPreview, setShowHtmlPreview] = useState(true);
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
+  const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const versionMenuRef = useRef<HTMLDivElement>(null);
 
   const slides = artifact.slides ?? [];
   const primaryCodeBlock = extractPrimaryCodeBlock(artifact.content);
   const previewableMarkup = extractPreviewableMarkup(artifact.content);
+  const versions = artifact.versions && artifact.versions.length > 0 ? artifact.versions : [];
 
   useEffect(() => {
     setSlideIndex(0);
     setSandboxOutput(null);
-    setShowHtmlPreview(false);
+    setShowHtmlPreview(true);
+    setPreviewViewport('desktop');
+    setVersionMenuOpen(false);
     setIsEditing(false);
     setEditDraft(artifact.content);
   }, [artifact.id]);
+
+  useEffect(() => {
+    if (artifact.kind !== 'slides' || slides.length <= 1) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setSlideIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setSlideIndex((i) => Math.min(slides.length - 1, i + 1));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [artifact.kind, slides.length]);
 
   useEffect(() => {
     if (!isEditing) {
@@ -122,7 +159,7 @@ export function ArtifactCanvasPane({
   }, [slides.length, slideIndex]);
 
   useEffect(() => {
-    if (!exportMenuOpen) return;
+    if (!exportMenuOpen && !versionMenuOpen) return;
     const handleOutsideClick = (e: MouseEvent) => {
       if (
         exportMenuRef.current &&
@@ -130,10 +167,17 @@ export function ArtifactCanvasPane({
       ) {
         setExportMenuOpen(false);
       }
+      if (
+        versionMenuRef.current &&
+        !versionMenuRef.current.contains(e.target as Node)
+      ) {
+        setVersionMenuOpen(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setExportMenuOpen(false);
+        setVersionMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -142,7 +186,7 @@ export function ArtifactCanvasPane({
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [exportMenuOpen]);
+  }, [exportMenuOpen, versionMenuOpen]);
 
   const handleSaveManualEdit = () => {
     const nextSlides =
@@ -365,9 +409,89 @@ export function ArtifactCanvasPane({
               <h2 className="truncate text-[13px] font-semibold text-orbit-ink sm:text-[13.5px]">
                 {artifact.title}
               </h2>
-              <span className="shrink-0 rounded-full bg-orbit-lavender px-1.5 py-0.5 text-[10px] font-semibold text-orbit-lavender-text tabular-nums sm:px-2 sm:text-[10.5px]">
-                v{artifact.version}
-              </span>
+              <div className="relative shrink-0" ref={versionMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (versions.length > 1) {
+                      setVersionMenuOpen((prev) => !prev);
+                    }
+                  }}
+                  aria-expanded={versions.length > 1 ? versionMenuOpen : undefined}
+                  aria-label={`Artifact version v${artifact.version}`}
+                  title={
+                    versions.length > 1
+                      ? 'Switch or restore artifact version'
+                      : `Version ${artifact.version}`
+                  }
+                  className={`inline-flex items-center gap-0.5 rounded-md border border-orbit-border-soft bg-orbit-surface-soft px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-orbit-ink-secondary tabular-nums ${
+                    versions.length > 1
+                      ? 'cursor-pointer hover:border-orbit-teal/50 hover:text-orbit-teal'
+                      : 'cursor-default'
+                  }`}
+                >
+                  <span>v{artifact.version}</span>
+                  {versions.length > 1 && <ChevronDown className="h-3 w-3 opacity-70" />}
+                </button>
+
+                {versionMenuOpen && versions.length > 1 && (
+                  <div
+                    role="menu"
+                    aria-label="Artifact version history"
+                    className="absolute left-0 z-40 mt-1 w-60 rounded-xl border border-orbit-border bg-orbit-surface p-1.5 shadow-xl"
+                  >
+                    <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-orbit-muted-2">
+                      <History className="h-3 w-3" />
+                      <span>Version history</span>
+                    </div>
+                    {[...versions].reverse().map((snap) => {
+                      const isCurrent = snap.version === artifact.version;
+                      return (
+                        <button
+                          key={snap.version}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            if (!isCurrent) {
+                              const restored = restoreArtifactVersionSnapshot(
+                                artifact,
+                                snap.version
+                              );
+                              onUpdateArtifact(restored);
+                              onNotify?.(
+                                `Restored v${snap.version}`,
+                                artifact.title
+                              );
+                            }
+                            setVersionMenuOpen(false);
+                          }}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                            isCurrent
+                              ? 'bg-orbit-lavender-soft font-semibold text-orbit-lavender-ink'
+                              : 'text-orbit-ink hover:bg-orbit-subtle'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-[11px] font-semibold">
+                                v{snap.version}
+                              </span>
+                              <span className="truncate text-[11.5px]">
+                                {snap.updatedAt || 'Snapshot'}
+                              </span>
+                            </div>
+                          </div>
+                          {isCurrent ? (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-orbit-teal" />
+                          ) : (
+                            <RotateCcw className="h-3 w-3 shrink-0 text-orbit-muted-2" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
             <div className="truncate text-[10.5px] text-orbit-muted-2 sm:text-[11px]">
               {formatArtifactUpdatedLabel(artifact.updatedAt, isRevising)}
@@ -384,7 +508,7 @@ export function ArtifactCanvasPane({
                 disabled={sandboxRunning}
                 onClick={() => void handleRunInSandbox()}
                 aria-label="Run code in isolated sandbox"
-                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg bg-orbit-teal-soft px-2.5 py-1.5 text-[11px] font-semibold text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:cursor-wait disabled:opacity-60 sm:min-h-0 sm:px-2 sm:py-1 sm:text-[11.5px]"
+                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-orbit-teal-soft px-2.5 py-1.5 text-[11px] font-semibold text-orbit-teal transition-colors hover:bg-orbit-teal-strong hover:text-white disabled:cursor-wait disabled:opacity-60 sm:min-h-0 sm:px-2 sm:py-1 sm:text-[11.5px]"
               >
                 {sandboxRunning ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -394,20 +518,39 @@ export function ArtifactCanvasPane({
                 <span className="hidden sm:inline">Run in Sandbox</span>
               </button>
             )}
-          {artifact.kind !== 'slides' && previewableMarkup && (
-            <button
-              type="button"
-              onClick={() => setShowHtmlPreview((prev) => !prev)}
-              aria-label={showHtmlPreview ? 'View markup source' : 'Preview rendered HTML'}
-              className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 sm:text-[11.5px] ${
-                showHtmlPreview
-                  ? 'bg-orbit-lavender text-orbit-lavender-text'
-                  : 'text-orbit-ink-secondary hover:bg-orbit-pill'
-              }`}
+          {artifact.kind !== 'slides' && previewableMarkup && !isEditing && (
+            <div
+              role="group"
+              aria-label="HTML artifact view mode"
+              className="mr-0.5 flex items-center rounded-lg border border-orbit-border-soft bg-orbit-surface-soft p-0.5"
             >
-              <Eye className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{showHtmlPreview ? 'Source' : 'Preview HTML'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowHtmlPreview(true)}
+                aria-label="Preview rendered HTML"
+                className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition-colors sm:min-h-0 ${
+                  showHtmlPreview
+                    ? 'bg-orbit-surface font-semibold text-orbit-ink shadow-2xs'
+                    : 'text-orbit-muted hover:text-orbit-ink'
+                }`}
+              >
+                <Eye className="h-3 w-3" />
+                <span className="hidden sm:inline">Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowHtmlPreview(false)}
+                aria-label="View markup source"
+                className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition-colors sm:min-h-0 ${
+                  !showHtmlPreview
+                    ? 'bg-orbit-surface font-semibold text-orbit-ink shadow-2xs'
+                    : 'text-orbit-muted hover:text-orbit-ink'
+                }`}
+              >
+                <Code2 className="h-3 w-3" />
+                <span className="hidden sm:inline">Code</span>
+              </button>
+            </div>
           )}
           <button
             type="button"
@@ -689,7 +832,7 @@ export function ArtifactCanvasPane({
           <div className="flex h-full min-h-[340px] flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orbit-border bg-orbit-surface-soft px-3 py-2">
               <span className="text-[12px] font-medium text-orbit-muted">
-                Editing draft — changes apply when you click Save changes.
+                Editing draft — press Cmd/Ctrl+Enter or click Save changes.
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -713,6 +856,12 @@ export function ArtifactCanvasPane({
               aria-label="Edit artifact content"
               value={editDraft}
               onChange={(e) => setEditDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSaveManualEdit();
+                }
+              }}
               className="min-h-[300px] w-full flex-1 resize-none rounded-xl border border-orbit-border bg-orbit-surface-soft p-4 font-mono text-[13px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
             />
           </div>
@@ -822,23 +971,74 @@ export function ArtifactCanvasPane({
             </table>
           </ScrollableTableWrapper>
         ) : showHtmlPreview && previewableMarkup ? (
-          <div className="overflow-hidden rounded-xl border border-orbit-border bg-white">
-            <div className="flex items-center justify-between border-b border-orbit-border-soft bg-orbit-surface-soft px-3 py-1.5 text-[11px] font-medium text-orbit-muted">
-              <span>Live {previewableMarkup.kind.toUpperCase()} Sandbox Preview</span>
-              <button
-                type="button"
-                onClick={() => setShowHtmlPreview(false)}
-                className="cursor-pointer text-orbit-teal hover:underline"
-              >
-                View source
-              </button>
+          <div className="overflow-hidden rounded-xl border border-orbit-border bg-orbit-surface-soft">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-orbit-border-soft bg-orbit-surface px-3 py-1.5 text-[11px] font-medium text-orbit-muted">
+              <span>Live {previewableMarkup.kind.toUpperCase()} Preview</span>
+              <div className="flex items-center gap-1.5">
+                <div
+                  role="group"
+                  aria-label="Preview viewport size"
+                  className="flex items-center rounded-md border border-orbit-border-soft bg-orbit-surface-soft p-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewport('desktop')}
+                    aria-label="Desktop preview width"
+                    title="Desktop width (100%)"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      previewViewport === 'desktop'
+                        ? 'bg-orbit-surface text-orbit-ink shadow-2xs'
+                        : 'text-orbit-muted hover:text-orbit-ink'
+                    }`}
+                  >
+                    <Monitor className="h-3 w-3" />
+                    <span className="hidden sm:inline">Desktop</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewport('tablet')}
+                    aria-label="Tablet preview width"
+                    title="Tablet width (768px)"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      previewViewport === 'tablet'
+                        ? 'bg-orbit-surface text-orbit-ink shadow-2xs'
+                        : 'text-orbit-muted hover:text-orbit-ink'
+                    }`}
+                  >
+                    <Tablet className="h-3 w-3" />
+                    <span className="hidden sm:inline">Tablet</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewport('mobile')}
+                    aria-label="Mobile preview width"
+                    title="Mobile width (390px)"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      previewViewport === 'mobile'
+                        ? 'bg-orbit-surface text-orbit-ink shadow-2xs'
+                        : 'text-orbit-muted hover:text-orbit-ink'
+                    }`}
+                  >
+                    <Smartphone className="h-3 w-3" />
+                    <span className="hidden sm:inline">Mobile</span>
+                  </button>
+                </div>
+              </div>
             </div>
-            <iframe
-              title="Live HTML artifact preview"
-              sandbox="allow-scripts"
-              srcDoc={previewableMarkup.markup}
-              className="h-[360px] w-full border-0 bg-white"
-            />
+            <div className="flex justify-center bg-orbit-surface-soft/80 p-2 sm:p-3">
+              <iframe
+                title="Live HTML artifact preview"
+                sandbox="allow-scripts"
+                srcDoc={previewableMarkup.markup}
+                className={`h-[420px] rounded-lg border border-orbit-border-soft bg-white transition-all duration-200 ${
+                  previewViewport === 'mobile'
+                    ? 'w-[390px] max-w-full shadow-sm'
+                    : previewViewport === 'tablet'
+                    ? 'w-[768px] max-w-full shadow-sm'
+                    : 'w-full'
+                }`}
+              />
+            </div>
           </div>
         ) : artifact.content.trim() ? (
           <div className="space-y-4">

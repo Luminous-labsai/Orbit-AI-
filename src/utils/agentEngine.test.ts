@@ -8,6 +8,7 @@ import {
 } from '../data/orbitSeed';
 import {
   buildContextMentions,
+  deriveConciseTaskTitle,
   extractMarkdownTablesToCsv,
   isCasualConversationPrompt,
   parseMarkdownBlocks,
@@ -340,4 +341,28 @@ test('planAgentTurn classifies HTML pricing cards as HTML code artifacts without
   assert.ok(!turn.artifact?.title.startsWith('Comparison:'));
   assert.ok(turn.artifact?.content.includes('```html'));
 });
+
+test('deriveConciseTaskTitle strips instruction boilerplate and trims cleanly on whole-word boundaries', () => {
+  const htmlTitle = deriveConciseTaskTitle(
+    'Output ONLY a html code block containing a compact pricing card HTML widget (no JS needed), no intro prose.'
+  );
+  assert.equal(htmlTitle, 'Compact pricing card HTML widget');
+  assert.ok(!htmlTitle.includes('...'));
+  assert.ok(!/output/i.test(htmlTitle));
+
+  const longHtmlTitle = deriveConciseTaskTitle(
+    'Output an html code block containing a clean responsive pricing comparison card widget.'
+  );
+  assert.ok(!longHtmlTitle.endsWith('...'));
+  assert.ok(!longHtmlTitle.endsWith('…'));
+  assert.ok(!/^output\b/i.test(longHtmlTitle));
+  assert.equal(longHtmlTitle, 'Clean responsive pricing comparison card');
+
+  const deckTitle = deriveConciseTaskTitle(
+    'Create a 3-slide executive briefing from @Product roadmap.docx with concrete next 14-day milestones.'
+  );
+  assert.ok(!deckTitle.endsWith('...'));
+  assert.ok(deckTitle.includes('3-slide executive briefing'));
+});
+
 

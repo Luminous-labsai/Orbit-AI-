@@ -17,7 +17,7 @@ import {
   WorkspaceTab,
 } from '../types/orbit';
 import { getProfileInitials } from '../utils/orbitState';
-import { OrbitLogo } from './OrbitIcons';
+import { LogoVariant, OrbitLogo } from './OrbitIcons';
 
 interface TopBarProps {
   tabs: WorkspaceTab[];
@@ -39,6 +39,9 @@ interface TopBarProps {
   onOpenFeedback?: () => void;
   onResetWorkspace?: () => void;
   onOpenMobileNav: () => void;
+  logoVariant?: LogoVariant;
+  onOpenLanding?: () => void;
+  onOpenOnboarding?: () => void;
 }
 
 export function TopBar({
@@ -61,6 +64,9 @@ export function TopBar({
   onOpenFeedback,
   onResetWorkspace,
   onOpenMobileNav,
+  logoVariant = 'nexus',
+  onOpenLanding,
+  onOpenOnboarding,
 }: TopBarProps) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -168,7 +174,7 @@ export function TopBar({
               >
                 {isRenaming ? (
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <OrbitLogo size={15} />
+                    <OrbitLogo size={15} variant={logoVariant} />
                     <input
                       type="text"
                       autoFocus
@@ -197,7 +203,7 @@ export function TopBar({
                     title={onRenameTab ? `${tab.title} (double-click to rename)` : tab.title}
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden whitespace-nowrap focus-visible:outline-none sm:gap-2"
                   >
-                    <OrbitLogo size={16} />
+                    <OrbitLogo size={16} variant={logoVariant} />
                     <span className="truncate">{tab.title}</span>
                   </button>
                 )}
@@ -441,6 +447,30 @@ export function TopBar({
                 <span>Command palette</span>
                 <span className="text-[11px] text-orbit-subtle-ink">⌘K</span>
               </button>
+              {onOpenOnboarding && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onOpenOnboarding();
+                  }}
+                  className="flex w-full cursor-pointer items-center rounded-xl px-3 py-2 text-left text-[13px] text-orbit-ink-secondary hover:bg-orbit-subtle"
+                >
+                  Replay onboarding
+                </button>
+              )}
+              {onOpenLanding && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onOpenLanding();
+                  }}
+                  className="flex w-full cursor-pointer items-center rounded-xl px-3 py-2 text-left text-[13px] text-orbit-ink-secondary hover:bg-orbit-subtle"
+                >
+                  Product overview
+                </button>
+              )}
               {onOpenFeedback && (
                 <button
                   type="button"

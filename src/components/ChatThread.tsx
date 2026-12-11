@@ -17,8 +17,9 @@ import {
 } from 'lucide-react';
 import { ArtifactItem, ChatMessage } from '../types/orbit';
 import { extractMarkdownTablesToCsv } from '../utils/agentEngine';
+import { buildMailtoHref } from '../utils/workspaceMemory';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { OrbitLogo } from './OrbitIcons';
+import { LogoVariant, OrbitLogo } from './OrbitIcons';
 
 interface ChatThreadProps {
   messages: ChatMessage[];
@@ -27,6 +28,7 @@ interface ChatThreadProps {
   taskTitle?: string;
   isPaused?: boolean;
   onOpenArtifact: (artifactId: string) => void;
+  onOpenMessageInCanvas?: (message: ChatMessage, suggestedTitle?: string) => void;
   onApproveAction: (messageId: string) => void;
   onReviewAction?: (messageId: string) => void;
   onSkipAction: (messageId: string) => void;
@@ -36,6 +38,7 @@ interface ChatThreadProps {
   onOpenIntegrations?: () => void;
   onConnectIntegration?: (integrationId: string) => void;
   onNotify: (title: string) => void;
+  logoVariant?: LogoVariant;
 }
 
 export function ChatThread({
@@ -45,6 +48,7 @@ export function ChatThread({
   taskTitle,
   isPaused = false,
   onOpenArtifact,
+  onOpenMessageInCanvas,
   onApproveAction,
   onReviewAction,
   onSkipAction,
@@ -54,6 +58,7 @@ export function ChatThread({
   onOpenIntegrations,
   onConnectIntegration,
   onNotify,
+  logoVariant = 'nexus',
 }: ChatThreadProps) {
   const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -145,30 +150,29 @@ export function ChatThread({
         return (
           <article key={msg.id} className="space-y-3">
             {/* Assistant Identity Row */}
-            <div className="flex items-center gap-2.5">
-              <OrbitLogo size={20} />
+            <div className="flex flex-wrap items-center gap-2">
+              <OrbitLogo size={20} variant={logoVariant} />
               <span className="text-[13.5px] font-semibold text-orbit-ink">
                 Orbit
               </span>
               {msg.mode && (
-                <span className="rounded-full bg-orbit-pill px-2 py-0.5 text-[11px] font-medium text-orbit-muted">
+                <span className="text-[11.5px] font-medium text-orbit-muted">
+                  ·{' '}
                   {msg.mode === 'agent'
-                    ? 'Autonomous Agent'
+                    ? 'Agent'
                     : msg.mode === 'research'
                     ? 'Deep Research'
                     : msg.mode === 'swarm'
-                    ? 'Specialist Swarm'
+                    ? 'Swarm'
                     : 'Fast'}
                 </span>
               )}
-              <span className="text-[11.5px] text-orbit-subtle-ink">{msg.timestamp}</span>
+              <span className="text-[11.5px] text-orbit-subtle-ink">· {msg.timestamp}</span>
               {msg.isStreaming && (
                 <span
                   aria-live="polite"
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                    isPaused
-                      ? 'bg-orbit-pill text-orbit-muted-2'
-                      : 'bg-orbit-teal-soft text-orbit-teal'
+                  className={`inline-flex items-center gap-1.5 text-[11.5px] font-medium ${
+                    isPaused ? 'text-orbit-muted-2' : 'text-orbit-teal'
                   }`}
                 >
                   <span
@@ -176,19 +180,17 @@ export function ChatThread({
                       isPaused ? 'bg-orbit-subtle-ink' : 'animate-pulse bg-orbit-teal'
                     }`}
                   />
-                  <span>{isPaused ? 'Paused' : 'Typing'}</span>
+                  <span>{isPaused ? 'Paused' : 'Live'}</span>
                 </span>
               )}
             </div>
 
-            {/* Collapsible Reasoning & Tool Calls (shown when tools ran, deep thinking occurred, or research/swarm is active) */}
+            {/* Collapsible Reasoning & Tool Calls */}
             {((msg.toolCalls && msg.toolCalls.length > 0) ||
               Boolean(msg.thoughtProcess && msg.thoughtProcess.trim()) ||
               msg.mode === 'research' ||
               msg.mode === 'swarm' ||
-              (msg.isStreaming &&
-                msg.content.trim().length === 0 &&
-                (msg.reasoningSteps?.length ?? 0) > 0)) && (
+              (msg.isStreaming && (msg.reasoningSteps?.length ?? 0) > 0)) && (
               <div className="rounded-xl border border-orbit-border-soft bg-orbit-surface-soft">
                 <button
                   type="button"
@@ -199,16 +201,24 @@ export function ChatThread({
                       [msg.id]: !prev[msg.id],
                     }))
                   }
-                  className="flex w-full cursor-pointer items-center justify-between px-3.5 py-2 text-left text-[12.5px] font-medium text-orbit-muted hover:text-orbit-ink"
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-[12.5px] font-medium text-orbit-muted hover:text-orbit-ink"
                 >
-                  <span className="flex items-center gap-2">
-                    <Terminal className="h-3.5 w-3.5 text-orbit-teal" />
-                    <span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Terminal className="h-3.5 w-3.5 shrink-0 text-orbit-teal" />
+                    <span className="truncate">
                       {(() => {
                         const toolCount = msg.toolCalls?.length ?? 0;
                         const toolLabel = `${toolCount} ${
                           toolCount === 1 ? 'tool call' : 'tool calls'
                         }`;
+                        const activeStep = msg.reasoningSteps?.find(
+                          (s) => s.status === 'running'
+                        );
+                        if (msg.isStreaming && activeStep) {
+                          return toolCount > 0
+                            ? `${activeStep.label} · ${toolLabel}`
+                            : `${activeStep.label}…`;
+                        }
                         if (msg.thinkingSeconds !== undefined) {
                           return `Thought for ${msg.thinkingSeconds}s · ${toolLabel}`;
                         }
@@ -222,9 +232,9 @@ export function ChatThread({
                     </span>
                   </span>
                   {isExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                   ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                   )}
                 </button>
 
@@ -562,9 +572,11 @@ export function ChatThread({
                       {(msg.approval.integrationName.toLowerCase().includes('gmail') ||
                         msg.approval.actionTitle.toLowerCase().includes('email')) && (
                         <a
-                          href={`mailto:?subject=${encodeURIComponent(
-                            msg.approval.actionTitle
-                          )}&body=${encodeURIComponent(msg.approval.payloadPreview)}`}
+                          href={buildMailtoHref(
+                            msg.approval.actionTitle,
+                            msg.approval.payloadPreview,
+                            msg.content
+                          )}
                           className="shrink-0 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[11.5px] font-semibold text-orbit-ink-secondary hover:bg-orbit-subtle"
                         >
                           Open in Mail app
@@ -645,6 +657,31 @@ export function ChatThread({
                   >
                     <Table2 className="h-3.5 w-3.5" />
                     <span>Export CSV</span>
+                  </button>
+                )}
+                {(msg.artifactId ||
+                  (onOpenMessageInCanvas && msg.content.trim().length > 40)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (msg.artifactId) {
+                        onOpenArtifact(msg.artifactId);
+                      } else if (onOpenMessageInCanvas) {
+                        const precedingUser = [...messages.slice(0, msgIdx)]
+                          .reverse()
+                          .find((m) => m.role === 'user');
+                        onOpenMessageInCanvas(
+                          msg,
+                          taskTitle && taskTitle !== 'Orbit agent ready'
+                            ? taskTitle
+                            : precedingUser?.content
+                        );
+                      }
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-orbit-teal hover:bg-orbit-teal-soft"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>{msg.artifactId ? 'Inspect in Canvas' : 'Open in Canvas'}</span>
                   </button>
                 )}
                 <button

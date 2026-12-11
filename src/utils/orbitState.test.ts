@@ -5,6 +5,7 @@ import {
   INITIAL_INTEGRATIONS,
   INITIAL_LIBRARY_FILES,
   INITIAL_SCHEDULES,
+  INITIAL_SKILLS,
   INITIAL_TABS,
 } from '../data/orbitSeed';
 import {
@@ -12,14 +13,20 @@ import {
   advanceTaskStep,
   applyThemePreference,
   buildTaskFromPrompt,
+  classifyLibraryFileCategory,
+  composePromptWithActiveSkill,
   createAutomationRule,
   createEmptyTabSession,
   createScheduleItem,
+  createWorkspaceSkill,
   filterAndSortIntegrations,
   filterLibraryFiles,
+  filterLibraryFilesByCategory,
+  filterWorkspaceSkills,
   finalizeInterruptedSessionMessages,
   findTabIdsWithActiveTask,
   generateTaskOutput,
+  groupLibraryFilesByDate,
   getProfileInitials,
   hasBlockedDragMime,
   inferLibraryFileExtension,
@@ -38,6 +45,7 @@ import {
   toggleAutomationInList,
   toggleIntegrationInList,
   toggleScheduleInList,
+  toggleSkillAddedInList,
   updateAutomationRule,
   updateScheduleItem,
   validateProfileSettings,
@@ -70,6 +78,63 @@ test('filterLibraryFiles filters by search query, extension, and sort order', ()
       'Brand guidelines.pdf',
     ]
   );
+});
+
+test('classifyLibraryFileCategory and groupLibraryFilesByDate organize Library items cleanly', () => {
+  assert.equal(classifyLibraryFileCategory(INITIAL_LIBRARY_FILES[0]), 'Text & PDF');
+  assert.equal(classifyLibraryFileCategory(INITIAL_LIBRARY_FILES[3]), 'Spreadsheets');
+  assert.equal(
+    classifyLibraryFileCategory({
+      name: 'launch_teaser.mp4',
+      typeLabel: 'Video file',
+      extension: 'Other',
+    }),
+    'Videos'
+  );
+  assert.equal(
+    classifyLibraryFileCategory({
+      name: 'LandingPage (Canvas).html',
+      typeLabel: 'HTML page',
+      extension: 'Other',
+    }),
+    'Websites'
+  );
+  assert.equal(
+    classifyLibraryFileCategory({
+      name: 'Q3 Board Deck (Canvas).md',
+      typeLabel: 'Slide deck',
+      extension: 'Other',
+    }),
+    'Slides'
+  );
+
+  const spreadsheets = filterLibraryFilesByCategory(
+    INITIAL_LIBRARY_FILES,
+    '',
+    'Spreadsheets',
+    'All',
+    'date-desc'
+  );
+  assert.equal(spreadsheets.length, 1);
+  assert.equal(spreadsheets[0].name, 'Market research.xlsx');
+
+  const nowMs = Date.parse('2026-11-28T14:00:00Z');
+  const groups = groupLibraryFilesByDate(
+    [
+      {
+        ...INITIAL_LIBRARY_FILES[0],
+        addedAtIso: '2026-11-28T09:15:00Z',
+      },
+      {
+        ...INITIAL_LIBRARY_FILES[1],
+        addedAtIso: '2026-11-26T16:30:00Z',
+      },
+    ],
+    nowMs
+  );
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].label, 'Today');
+  assert.equal(groups[1].label, '26 Nov');
 });
 
 test('inferLibraryFileExtension identifies standard workspace file types', () => {
@@ -515,4 +580,42 @@ test('resolveInitialLaunchTabs honors defaultView on untouched reload and resolv
     { action: 'open-new' }
   );
 });
+
+test('workspace skill helpers filter, toggle, create, and compose skill prompts cleanly', () => {
+  const all = INITIAL_SKILLS;
+  assert.ok(all.length >= 5);
+  assert.equal(filterWorkspaceSkills(all, 'spreadsheet').length, 1);
+  assert.equal(filterWorkspaceSkills(all, '', 'Engineering').length, 1);
+  assert.equal(filterWorkspaceSkills(all, '', 'All', true).every((s) => s.added), true);
+
+  const toggled = toggleSkillAddedInList(all, 'skill-comms-draft');
+  assert.equal(toggled.find((s) => s.id === 'skill-comms-draft')?.added, true);
+
+  assert.throws(() =>
+    createWorkspaceSkill({
+      name: '  ',
+      description: 'Desc',
+      category: 'Data',
+      promptTemplate: 'Analyze data',
+    })
+  );
+
+  const created = createWorkspaceSkill({
+    name: 'SQL Schema Reviewer',
+    description: 'Check foreign keys and indexes',
+    category: 'Engineering',
+    promptTemplate: 'Inspect SQL DDL for missing indexes and constraints.',
+    recommendedMode: 'agent',
+    canvasPreferred: true,
+  });
+  assert.equal(created.isCustom, true);
+  assert.equal(created.added, true);
+  assert.equal(created.iconKey, 'code');
+
+  const composed = composePromptWithActiveSkill('Review orders table', created);
+  assert.ok(composed.startsWith('[Skill: SQL Schema Reviewer'));
+  assert.ok(composed.endsWith('Review orders table'));
+  assert.equal(composePromptWithActiveSkill('Hello world', null), 'Hello world');
+});
+
 

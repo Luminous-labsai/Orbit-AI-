@@ -8,6 +8,7 @@ export type OrbitView =
 export type SettingsTab =
   | 'profile'
   | 'preferences'
+  | 'engine'
   | 'privacy'
   | 'notifications';
 
@@ -19,6 +20,19 @@ export type IntegrationCategory =
   | 'Search';
 
 export type FileTypeFilter = 'All' | 'PDF' | 'DOCX' | 'XLSX' | 'Other';
+
+export type LibraryCategoryFilter =
+  | 'All'
+  | 'Text & PDF'
+  | 'Websites'
+  | 'Slides'
+  | 'Games'
+  | 'Spreadsheets'
+  | 'Images'
+  | 'Videos'
+  | 'Audio'
+  | 'Mobile apps'
+  | 'Others';
 
 export type LibrarySortOption = 'date-desc' | 'name-asc';
 
@@ -36,6 +50,19 @@ export interface SlideItem {
   note?: string;
 }
 
+export interface ArtifactVersionSnapshot {
+  version: number;
+  title: string;
+  kind: ArtifactKind;
+  content: string;
+  updatedAt: string;
+  slides?: SlideItem[];
+  tableData?: {
+    headers: string[];
+    rows: string[][];
+  };
+}
+
 export interface ArtifactItem {
   id: string;
   title: string;
@@ -48,6 +75,7 @@ export interface ArtifactItem {
     headers: string[];
     rows: string[][];
   };
+  versions?: ArtifactVersionSnapshot[];
 }
 
 export interface ToolCallItem {
@@ -127,16 +155,20 @@ export interface WorkspaceTab {
   view: OrbitView;
 }
 
+export type WorkspaceLayoutMode = 'chat' | 'split' | 'canvas';
+
 export interface TabSessionState {
   promptValue: string;
   agentMode: AgentMode;
   attachedFiles: string[];
+  activeSkillId?: string | null;
   activeRecentTaskId: string | null;
   activeTask: ActiveWorkspaceTask;
   messages: ChatMessage[];
   artifactsById: Record<string, ArtifactItem>;
   activeArtifact: ArtifactItem | null;
   canvasMode?: boolean;
+  workspaceLayout?: WorkspaceLayoutMode;
   rightPaneMode: 'activity' | 'artifact';
   sessionDirty: boolean;
 }
@@ -288,6 +320,28 @@ export interface IntegrationItem {
   lastSynced?: string;
 }
 
+export type WorkspaceSkillCategory =
+  | 'All'
+  | 'Research'
+  | 'Documents'
+  | 'Data'
+  | 'Engineering'
+  | 'Communication';
+
+export interface WorkspaceSkill {
+  id: string;
+  name: string;
+  description: string;
+  category: Exclude<WorkspaceSkillCategory, 'All'>;
+  iconKey: 'research' | 'spreadsheet' | 'slides' | 'code' | 'document' | 'mail';
+  promptTemplate: string;
+  recommendedMode: AgentMode;
+  canvasPreferred?: boolean;
+  added: boolean;
+  verified?: boolean;
+  isCustom?: boolean;
+}
+
 export interface PrivacySettings {
   confirmExternalActions: boolean;
   useTaskHistory: boolean;
@@ -308,6 +362,7 @@ export interface PreferenceSettings {
   responseTone: 'Concise' | 'Balanced' | 'Detailed';
   keyboardShortcuts: boolean;
   theme: ThemeMode;
+  logoStyle?: 'nexus' | 'prism' | 'stellar';
 }
 
 export interface NotificationSettings {

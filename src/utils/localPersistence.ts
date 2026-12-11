@@ -10,6 +10,7 @@ import type {
   ScheduleItem,
   TabSessionState,
   WorkspaceNotification,
+  WorkspaceSkill,
   WorkspaceTab,
 } from '../types/orbit';
 
@@ -36,6 +37,8 @@ export interface PersistedWorkspaceSnapshot {
   preferenceSettings?: PreferenceSettings;
   notificationSettings?: NotificationSettings;
   requestedIntegrations?: string[];
+  skills?: WorkspaceSkill[];
+  hasCompletedOnboarding?: boolean;
 }
 
 export function sanitizeSessionsForStorage(
@@ -95,6 +98,8 @@ export function buildPersistedWorkspaceSnapshot(params: {
   preferenceSettings: PreferenceSettings;
   notificationSettings: NotificationSettings;
   requestedIntegrations?: string[];
+  skills?: WorkspaceSkill[];
+  hasCompletedOnboarding?: boolean;
 }): PersistedWorkspaceSnapshot {
   const includeHistory = params.privacySettings.useTaskHistory;
   return {
@@ -124,6 +129,8 @@ export function buildPersistedWorkspaceSnapshot(params: {
     preferenceSettings: params.preferenceSettings,
     notificationSettings: params.notificationSettings,
     requestedIntegrations: params.requestedIntegrations,
+    skills: params.skills,
+    hasCompletedOnboarding: params.hasCompletedOnboarding,
   };
 }
 

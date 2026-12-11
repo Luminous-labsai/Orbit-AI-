@@ -10,6 +10,7 @@ import type {
   RecentTask,
   ScheduleItem,
   WorkspaceNotification,
+  WorkspaceSkill,
   WorkspaceTab,
 } from '../types/orbit.ts';
 
@@ -378,6 +379,87 @@ export const INITIAL_INTEGRATIONS: IntegrationItem[] = [
   },
 ];
 
+export const INITIAL_SKILLS: WorkspaceSkill[] = [
+  {
+    id: 'skill-deep-research',
+    name: 'Competitive & Market Research',
+    description: 'Synthesize web benchmarks, pricing matrices, and cited takeaways across sources.',
+    category: 'Research',
+    iconKey: 'research',
+    promptTemplate:
+      'Use structured competitive research: benchmark pricing, strengths, gaps, and cite every source.',
+    recommendedMode: 'research',
+    canvasPreferred: true,
+    added: true,
+    verified: true,
+  },
+  {
+    id: 'skill-excel-model',
+    name: 'Spreadsheet & Financial Model',
+    description: 'Build structured tables, budget breakdowns, and multi-row comparisons in Canvas.',
+    category: 'Data',
+    iconKey: 'spreadsheet',
+    promptTemplate:
+      'Format output as a structured quantitative table with clear assumptions, totals, and variance notes.',
+    recommendedMode: 'agent',
+    canvasPreferred: true,
+    added: true,
+    verified: true,
+  },
+  {
+    id: 'skill-slide-deck',
+    name: 'Executive Slide Deck',
+    description: 'Turn notes or briefs into concise, board-ready presentation slides in Canvas.',
+    category: 'Documents',
+    iconKey: 'slides',
+    promptTemplate:
+      'Create an executive slide deck with crisp kickers, 3 high-impact bullets per slide, and presenter notes.',
+    recommendedMode: 'agent',
+    canvasPreferred: true,
+    added: true,
+    verified: true,
+  },
+  {
+    id: 'skill-code-audit',
+    name: 'Code & Architecture Audit',
+    description: 'Review codebases, schema designs, and API tradeoffs with concrete fixes.',
+    category: 'Engineering',
+    iconKey: 'code',
+    promptTemplate:
+      'Perform a senior engineering review covering edge cases, security, performance, and exact refactors.',
+    recommendedMode: 'agent',
+    canvasPreferred: true,
+    added: true,
+    verified: true,
+  },
+  {
+    id: 'skill-doc-brief',
+    name: 'PRD & Spec Writer',
+    description: 'Draft crisp product requirements, milestones, and acceptance criteria.',
+    category: 'Documents',
+    iconKey: 'document',
+    promptTemplate:
+      'Draft a structured specification with goals, user flows, non-goals, and measurable milestones.',
+    recommendedMode: 'agent',
+    canvasPreferred: true,
+    added: true,
+    verified: true,
+  },
+  {
+    id: 'skill-comms-draft',
+    name: 'Stakeholder Update & Email',
+    description: 'Compose clear weekly updates, follow-ups, and Gmail/Slack drafts for review.',
+    category: 'Communication',
+    iconKey: 'mail',
+    promptTemplate:
+      'Write a concise stakeholder update leading with outcomes, blockers, and explicit next owners.',
+    recommendedMode: 'fast',
+    canvasPreferred: false,
+    added: false,
+    verified: true,
+  },
+];
+
 export const INITIAL_PRIVACY_SETTINGS: PrivacySettings = {
   confirmExternalActions: true,
   useTaskHistory: true,
@@ -396,6 +478,7 @@ export const INITIAL_PREFERENCE_SETTINGS: PreferenceSettings = {
   responseTone: 'Balanced',
   keyboardShortcuts: true,
   theme: 'light',
+  logoStyle: 'nexus',
 };
 
 export const INITIAL_NOTIFICATION_SETTINGS: NotificationSettings = {

@@ -1,23 +1,29 @@
 import React, { useRef, useState } from 'react';
 import {
-  ChevronDown,
   CloudUpload,
   Download,
   LayoutGrid,
   List,
-  ListFilter,
   MoreHorizontal,
   Pencil,
+  Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import {
   FileTypeFilter,
+  LibraryCategoryFilter,
   LibraryFile,
   LibrarySortOption,
 } from '../../types/orbit';
-import { filterLibraryFiles, hasBlockedDragMime } from '../../utils/orbitState';
+import {
+  LIBRARY_CATEGORY_FILTERS,
+  filterLibraryFilesByCategory,
+  groupLibraryFilesByDate,
+  hasBlockedDragMime,
+} from '../../utils/orbitState';
 import { LibraryFileBadge } from '../OrbitIcons';
 import { LibraryViewSkeleton } from '../Skeletons';
 
@@ -33,7 +39,7 @@ interface LibraryViewProps {
   onPreviewFile: (file: LibraryFile) => void;
 }
 
-const FILTER_OPTIONS: FileTypeFilter[] = ['All', 'PDF', 'DOCX', 'XLSX'];
+const EXTENSION_OPTIONS: FileTypeFilter[] = ['All', 'PDF', 'DOCX', 'XLSX', 'Other'];
 
 export function LibraryView({
   files,
@@ -56,10 +62,11 @@ export function LibraryView({
     return () => window.clearTimeout(timer);
   }, [inputValue]);
 
+  const [categoryFilter, setCategoryFilter] = useState<LibraryCategoryFilter>('All');
   const [typeFilter, setTypeFilter] = useState<FileTypeFilter>('All');
   const [sortBy, setSortBy] = useState<LibrarySortOption>('date-desc');
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
-  const [filterDropdownOpen, setFilterDropdownOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [blockedDragActive, setBlockedDragActive] = useState(false);
   const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
@@ -91,18 +98,18 @@ export function LibraryView({
   };
 
   React.useEffect(() => {
-    if (!openCardMenuId && !filterDropdownOpen) return;
+    if (!openCardMenuId && !filterPopoverOpen) return;
     const handleOutsideClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
       if (!target.closest?.('[data-library-menu="true"]')) {
         setOpenCardMenuId(null);
-        setFilterDropdownOpen(false);
+        setFilterPopoverOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenCardMenuId(null);
-        setFilterDropdownOpen(false);
+        setFilterPopoverOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -111,558 +118,603 @@ export function LibraryView({
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [openCardMenuId, filterDropdownOpen]);
+  }, [openCardMenuId, filterPopoverOpen]);
 
   if (isLoading) {
     return <LibraryViewSkeleton viewMode={viewMode} />;
   }
 
-  const visibleFiles = filterLibraryFiles(files, searchQuery, typeFilter, sortBy);
+  const visibleFiles = filterLibraryFilesByCategory(
+    files,
+    searchQuery,
+    categoryFilter,
+    typeFilter,
+    sortBy
+  );
+  const dateGroups = groupLibraryFilesByDate(visibleFiles);
+  const hasActiveFilters =
+    searchQuery.trim().length > 0 || categoryFilter !== 'All' || typeFilter !== 'All';
+
+  const renderFileActionMenu = (file: LibraryFile) => (
+    <div className="absolute right-0 z-20 mt-1 w-44 rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl">
+      <button
+        type="button"
+        onClick={() => {
+          onPreviewFile(file);
+          setOpenCardMenuId(null);
+        }}
+        className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+      >
+        Inspect document
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          onUseFileInTask(file);
+          setOpenCardMenuId(null);
+        }}
+        className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+      >
+        Use in new task
+      </button>
+      {onRenameFile && (
+        <button
+          type="button"
+          onClick={() => startRename(file)}
+          className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+        >
+          <Pencil className="h-3.5 w-3.5" />
+          <span>Rename file</span>
+        </button>
+      )}
+      {onDownloadFile && (
+        <button
+          type="button"
+          onClick={() => {
+            onDownloadFile(file);
+            setOpenCardMenuId(null);
+          }}
+          className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+        >
+          <Download className="h-3.5 w-3.5" />
+          <span>Download file</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          onRemoveFile(file.id);
+          setOpenCardMenuId(null);
+        }}
+        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-orbit-danger hover:bg-orbit-danger-soft"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+        <span>Remove file</span>
+      </button>
+    </div>
+  );
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-12 sm:py-10">
-      <div className="mx-auto max-w-[1060px]">
-        {/* Header */}
-        <h1 className="text-[24px] font-semibold tracking-tight text-orbit-ink sm:text-[31px]">
-          Library
-        </h1>
-        <p className="mt-1 text-[14px] text-orbit-muted sm:text-[14.5px]">
-          Files and knowledge for your workspace
-        </p>
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+        setBlockedDragActive(hasBlockedDragMime(e.dataTransfer?.items));
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDragging(false);
+          setBlockedDragActive(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        setBlockedDragActive(false);
+        if (e.dataTransfer.files.length > 0) {
+          onUploadFiles(e.dataTransfer.files);
+        }
+      }}
+      className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-8"
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onUploadFiles(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
 
-        {/* Search, Filter & View Controls */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 sm:mt-6">
-          <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto sm:gap-3">
-            <div className="relative flex min-w-[180px] flex-1 items-center sm:w-[330px] sm:flex-none">
-              <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-orbit-muted-2" />
+      {/* Full-canvas Drag & Drop Overlay */}
+      {isDragging && (
+        <div
+          className={`pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-6 backdrop-blur-[2px] ${
+            blockedDragActive ? 'bg-orbit-danger-soft/80' : 'bg-orbit-canvas/85'
+          }`}
+        >
+          <div
+            className={`flex max-w-md flex-col items-center rounded-2xl border-2 border-dashed bg-orbit-surface px-8 py-10 text-center shadow-xl ${
+              blockedDragActive ? 'border-orbit-danger' : 'border-orbit-teal'
+            }`}
+          >
+            <CloudUpload
+              className={`h-8 w-8 ${
+                blockedDragActive ? 'text-orbit-danger' : 'text-orbit-teal'
+              }`}
+            />
+            <p className="mt-3 text-[15px] font-semibold text-orbit-ink">
+              {blockedDragActive
+                ? 'Executable or installer files cannot be uploaded'
+                : 'Drop files to add to Orbit Library'}
+            </p>
+            <p className="mt-1 text-[12.5px] text-orbit-muted">
+              Supports PDF, DOCX, XLSX, CSV, Markdown, code, media, and images.
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="mx-auto max-w-[1040px]">
+        {/* Header Row */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="text-[20px] font-semibold tracking-tight text-orbit-ink sm:text-[22px]">
+              Library
+            </h1>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-3 text-[13px] font-medium whitespace-nowrap text-orbit-cta-text shadow-2xs transition-colors hover:bg-orbit-cta-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink sm:hidden"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Upload</span>
+            </button>
+          </div>
+
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            {/* Search files */}
+            <div className="relative min-w-0 flex-1 sm:w-[220px] sm:flex-none">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-orbit-muted-2" />
               <input
                 type="text"
-                aria-label="Search files by name or type"
+                aria-label="Search files"
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
-                placeholder="Search files by name or type"
-                className="w-full rounded-xl border border-orbit-border bg-orbit-surface py-2 pr-3.5 pl-10 text-[13.5px] text-orbit-ink placeholder:text-orbit-muted-2 focus:border-orbit-purple focus:outline-none"
+                placeholder="Search files"
+                className="h-9 w-full rounded-xl border border-orbit-border bg-orbit-surface pr-3 pl-8.5 text-[13px] text-orbit-ink placeholder:text-orbit-muted-2 focus:border-orbit-teal focus:outline-none"
               />
             </div>
 
-            <div className="relative">
+            {/* Filter & Sort Popover Button */}
+            <div className="relative shrink-0" data-library-menu="true">
               <button
                 type="button"
-                onClick={() => setFilterDropdownOpen((prev) => !prev)}
-                aria-expanded={filterDropdownOpen}
-                className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-orbit-border bg-orbit-surface px-3.5 py-2 text-[13.5px] font-medium text-orbit-ink transition-colors hover:bg-orbit-sidebar"
+                aria-label="Filter and sort library"
+                aria-expanded={filterPopoverOpen}
+                onClick={() => {
+                  setOpenCardMenuId(null);
+                  setFilterPopoverOpen((prev) => !prev);
+                }}
+                className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal ${
+                  typeFilter !== 'All' || sortBy !== 'date-desc' || filterPopoverOpen
+                    ? 'border-orbit-lavender-border bg-orbit-lavender-pill text-orbit-lavender-ink'
+                    : 'border-orbit-border bg-orbit-surface text-orbit-ink-secondary hover:bg-orbit-subtle hover:text-orbit-ink'
+                }`}
               >
-                <ListFilter className="h-4 w-4 text-orbit-ink-secondary" />
-                <span>{typeFilter === 'All' ? 'Filter' : `Type: ${typeFilter}`}</span>
-                <ChevronDown className="h-3.5 w-3.5 text-orbit-muted-2" />
+                <SlidersHorizontal className="h-4 w-4" />
               </button>
 
-              {filterDropdownOpen && (
-                <div className="absolute left-0 z-10 mt-1.5 w-40 rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl">
-                  {FILTER_OPTIONS.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => {
-                        setTypeFilter(option);
-                        setFilterDropdownOpen(false);
-                      }}
-                      className={`flex w-full cursor-pointer items-center rounded-lg px-3 py-1.5 text-left text-[13px] ${
-                        typeFilter === option
-                          ? 'bg-orbit-lavender font-medium text-orbit-lavender-text'
-                          : 'text-orbit-ink-secondary hover:bg-orbit-subtle'
-                      }`}
-                    >
-                      {option === 'All' ? 'All file types' : `${option} files`}
-                    </button>
-                  ))}
+              {filterPopoverOpen && (
+                <div className="absolute right-0 z-30 mt-1.5 w-56 rounded-2xl border border-orbit-border bg-orbit-surface p-2 shadow-xl">
+                  <div className="px-2 py-1 text-[11px] font-medium text-orbit-muted">
+                    Sort order
+                  </div>
+                  <div className="space-y-0.5">
+                    {[
+                      { id: 'date-desc' as LibrarySortOption, label: 'Newest first' },
+                      { id: 'name-asc' as LibrarySortOption, label: 'Name A–Z' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setSortBy(opt.id);
+                          setFilterPopoverOpen(false);
+                        }}
+                        className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12.5px] ${
+                          sortBy === opt.id
+                            ? 'bg-orbit-lavender-pill font-medium text-orbit-lavender-ink'
+                            : 'text-orbit-ink hover:bg-orbit-subtle'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="my-1.5 border-t border-orbit-border-subtle" />
+
+                  <div className="px-2 py-1 text-[11px] font-medium text-orbit-muted">
+                    File format
+                  </div>
+                  <div className="space-y-0.5">
+                    {EXTENSION_OPTIONS.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        onClick={() => {
+                          setTypeFilter(option);
+                          setFilterPopoverOpen(false);
+                        }}
+                        className={`flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] ${
+                          typeFilter === option
+                            ? 'bg-orbit-lavender-pill font-medium text-orbit-lavender-ink'
+                            : 'text-orbit-ink hover:bg-orbit-subtle'
+                        }`}
+                      >
+                        {option === 'All' ? 'All formats' : `${option} files`}
+                      </button>
+                    ))}
+                  </div>
+
+                  {onRefreshLibrary && (
+                    <>
+                      <div className="my-1.5 border-t border-orbit-border-subtle" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFilterPopoverOpen(false);
+                          onRefreshLibrary();
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5 text-orbit-muted" />
+                        <span>Refresh library</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
-          </div>
 
-          <div className="flex items-center gap-2">
-            {onRefreshLibrary && (
-              <button
-                type="button"
-                onClick={onRefreshLibrary}
-                aria-label="Refresh library"
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-orbit-border bg-orbit-surface px-3 py-2 text-[13px] font-medium text-orbit-ink-secondary transition-colors hover:bg-orbit-sidebar hover:text-orbit-ink"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Refresh</span>
-              </button>
-            )}
-            <div className="relative">
-              <select
-                aria-label="Sort files"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as LibrarySortOption)}
-                className="cursor-pointer appearance-none rounded-xl border border-orbit-border bg-orbit-surface py-2 pr-8 pl-3 text-[13px] font-medium text-orbit-ink-secondary focus:border-orbit-purple focus:outline-none"
-              >
-                <option value="date-desc">Newest</option>
-                <option value="name-asc">Name A–Z</option>
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-orbit-muted-2" />
-            </div>
-
+            {/* Grid / List View Segmented Control */}
             <div
               role="group"
               aria-label="Library view mode"
-              className="flex items-center rounded-xl border border-orbit-border bg-orbit-surface p-0.5"
+              className="flex h-9 items-center rounded-xl border border-orbit-border bg-orbit-surface p-0.5"
             >
               <button
                 type="button"
                 aria-label="Grid view"
                 aria-pressed={viewMode === 'grid'}
                 onClick={() => setViewMode('grid')}
-                className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors sm:h-7 sm:w-7 ${
+                className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors ${
                   viewMode === 'grid'
-                    ? 'bg-orbit-lavender text-orbit-lavender-text'
+                    ? 'bg-orbit-subtle text-orbit-ink'
                     : 'text-orbit-muted-2 hover:text-orbit-ink'
                 }`}
               >
-                <LayoutGrid className="h-4 w-4" />
+                <LayoutGrid className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 aria-label="List view"
                 aria-pressed={viewMode === 'list'}
                 onClick={() => setViewMode('list')}
-                className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors sm:h-7 sm:w-7 ${
+                className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors ${
                   viewMode === 'list'
-                    ? 'bg-orbit-lavender text-orbit-lavender-text'
+                    ? 'bg-orbit-subtle text-orbit-ink'
                     : 'text-orbit-muted-2 hover:text-orbit-ink'
                 }`}
               >
-                <List className="h-4 w-4" />
+                <List className="h-3.5 w-3.5" />
               </button>
             </div>
-          </div>
-        </div>
 
-        {/* Drag & Drop Upload Box */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-            setBlockedDragActive(hasBlockedDragMime(e.dataTransfer?.items));
-          }}
-          onDragLeave={() => {
-            setIsDragging(false);
-            setBlockedDragActive(false);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            setBlockedDragActive(false);
-            if (e.dataTransfer.files.length > 0) {
-              onUploadFiles(e.dataTransfer.files);
-            }
-          }}
-          className={`mt-5 rounded-2xl border p-2 transition-colors ${
-            blockedDragActive
-              ? 'border-orbit-danger bg-orbit-danger-soft'
-              : isDragging
-              ? 'border-orbit-purple bg-orbit-lavender-hover'
-              : 'border-orbit-lavender-border bg-orbit-lavender-soft'
-          }`}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files && e.target.files.length > 0) {
-                onUploadFiles(e.target.files);
-                e.target.value = '';
-              }
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className={`flex w-full cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed px-6 py-8 text-center transition-colors ${
-              blockedDragActive
-                ? 'border-orbit-danger/70 bg-orbit-danger-soft/50'
-                : 'border-orbit-lavender-border-strong hover:bg-orbit-lavender-hover/60'
-            }`}
-          >
-            <CloudUpload
-              className={`h-7 w-7 stroke-[1.7] ${
-                blockedDragActive ? 'text-orbit-danger' : 'text-orbit-ink'
-              }`}
-            />
-            <span className="mt-2.5 text-[15px] font-medium text-orbit-ink">
-              {blockedDragActive
-                ? 'Executable or installer files cannot be uploaded'
-                : 'Drag and drop files here or click to browse'}
-            </span>
-            <span
-              className={`mt-1 text-[13px] ${
-                blockedDragActive ? 'text-orbit-danger' : 'text-orbit-muted'
-              }`}
-            >
-              {blockedDragActive
-                ? 'Supported formats: PDF, DOCX, XLSX, CSV, TXT, Markdown, code, and images.'
-                : 'Supports PDF, DOCX, XLSX, CSV, TXT, Markdown, code, and images (executables blocked).'}
-            </span>
-          </button>
-        </div>
-
-        {/* File Cards Grid / List */}
-        {visibleFiles.length > 0 ? (
-          viewMode === 'grid' ? (
-            <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {visibleFiles.map((file) => (
-                <div
-                  key={file.id}
-                  className="group relative flex flex-col justify-between rounded-2xl border border-orbit-border bg-orbit-surface p-4 shadow-2xs transition-all hover:-translate-y-0.5 hover:border-orbit-border-strong hover:shadow-md"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    {renamingId === file.id ? (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          commitRename(file.id);
-                        }}
-                        className="min-w-0 flex-1 space-y-1.5"
-                      >
-                        <input
-                          autoFocus
-                          type="text"
-                          aria-label={`New name for ${file.name}`}
-                          value={renameValue}
-                          onChange={(e) => {
-                            setRenameValue(e.target.value);
-                            if (renameError) setRenameError(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              setRenamingId(null);
-                              setRenameError(null);
-                            }
-                          }}
-                          className="w-full rounded-lg border border-orbit-teal bg-orbit-surface px-2.5 py-1 text-[13px] font-medium text-orbit-ink focus:outline-none"
-                        />
-                        {renameError && (
-                          <p className="text-[11px] font-medium text-orbit-danger">
-                            {renameError}
-                          </p>
-                        )}
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="submit"
-                            className="cursor-pointer rounded-md bg-orbit-cta px-2.5 py-1 text-[11px] font-medium text-orbit-cta-text"
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenamingId(null);
-                              setRenameError(null);
-                            }}
-                            className="cursor-pointer rounded-md border border-orbit-border px-2 py-1 text-[11px] text-orbit-muted hover:text-orbit-ink"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </form>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label={`${file.name} (${file.typeLabel})`}
-                        onClick={() => onPreviewFile(file)}
-                        className="flex min-w-0 cursor-pointer items-start gap-3 text-left focus-visible:outline-none"
-                      >
-                        <LibraryFileBadge extension={file.extension} />
-                        <div className="min-w-0">
-                          <span className="block break-words text-[13.5px] leading-snug font-semibold text-orbit-ink group-hover:text-orbit-teal">
-                            {file.name}
-                          </span>
-                          <p className="mt-0.5 text-[12px] text-orbit-muted">
-                            {file.typeLabel}
-                          </p>
-                        </div>
-                      </button>
-                    )}
-
-                    <div className="relative shrink-0" data-library-menu="true">
-                      <button
-                        type="button"
-                        aria-label={`Options for ${file.name}`}
-                        onClick={() =>
-                          setOpenCardMenuId((prev) =>
-                            prev === file.id ? null : file.id
-                          )
-                        }
-                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink sm:h-6 sm:w-6"
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                      </button>
-
-                      {openCardMenuId === file.id && (
-                        <div className="absolute right-0 z-10 mt-1 w-44 rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onPreviewFile(file);
-                              setOpenCardMenuId(null);
-                            }}
-                            className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
-                          >
-                            Inspect document
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onUseFileInTask(file);
-                              setOpenCardMenuId(null);
-                            }}
-                            className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
-                          >
-                            Use in new task
-                          </button>
-                          {onRenameFile && (
-                            <button
-                              type="button"
-                              onClick={() => startRename(file)}
-                              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                              <span>Rename file</span>
-                            </button>
-                          )}
-                          {onDownloadFile && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onDownloadFile(file);
-                                setOpenCardMenuId(null);
-                              }}
-                              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              <span>Download file</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onRemoveFile(file.id);
-                              setOpenCardMenuId(null);
-                            }}
-                            className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-orbit-danger hover:bg-orbit-danger-soft"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Remove file</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <span className="text-[12px] text-orbit-muted tabular-nums">
-                      {file.addedDate}
-                    </span>
-                    <span className="rounded-full bg-orbit-pill px-2.5 py-0.5 text-[11px] font-medium text-orbit-ink-secondary">
-                      {file.location}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="mt-6 divide-y divide-orbit-border-subtle rounded-2xl border border-orbit-border bg-orbit-surface shadow-2xs">
-              {visibleFiles.map((file) => (
-                <div
-                  key={file.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 hover:bg-orbit-surface-soft sm:flex-nowrap sm:gap-4 sm:px-5"
-                >
-                  {renamingId === file.id ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        commitRename(file.id);
-                      }}
-                      className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
-                    >
-                      <input
-                        autoFocus
-                        type="text"
-                        aria-label={`New name for ${file.name}`}
-                        value={renameValue}
-                        onChange={(e) => {
-                          setRenameValue(e.target.value);
-                          if (renameError) setRenameError(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') {
-                            setRenamingId(null);
-                            setRenameError(null);
-                          }
-                        }}
-                        className="min-w-[180px] flex-1 rounded-lg border border-orbit-teal bg-orbit-surface px-2.5 py-1 text-[13px] font-medium text-orbit-ink focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        className="cursor-pointer rounded-md bg-orbit-cta px-2.5 py-1 text-[11.5px] font-medium text-orbit-cta-text"
-                      >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenamingId(null);
-                          setRenameError(null);
-                        }}
-                        className="cursor-pointer rounded-md border border-orbit-border px-2 py-1 text-[11.5px] text-orbit-muted hover:text-orbit-ink"
-                      >
-                        Cancel
-                      </button>
-                      {renameError && (
-                        <p className="w-full text-[11px] font-medium text-orbit-danger">
-                          {renameError}
-                        </p>
-                      )}
-                    </form>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label={`${file.name} (${file.typeLabel})`}
-                      onClick={() => onPreviewFile(file)}
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
-                    >
-                      <LibraryFileBadge extension={file.extension} />
-                      <div className="min-w-0">
-                        <div className="truncate text-[14px] font-semibold text-orbit-ink">
-                          {file.name}
-                        </div>
-                        <div className="text-[12px] text-orbit-muted">
-                          {file.typeLabel} · {file.sizeLabel}
-                        </div>
-                      </div>
-                    </button>
-                  )}
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    <span className="hidden text-[12px] text-orbit-muted tabular-nums sm:inline">
-                      {file.addedDate}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onUseFileInTask(file)}
-                      className="min-h-[36px] cursor-pointer rounded-lg border border-orbit-border bg-orbit-surface px-3 py-1.5 text-[12px] font-medium text-orbit-ink hover:bg-orbit-subtle sm:min-h-0"
-                    >
-                      Use in task
-                    </button>
-                    <div className="relative shrink-0" data-library-menu="true">
-                      <button
-                        type="button"
-                        aria-label={`Options for ${file.name}`}
-                        onClick={() =>
-                          setOpenCardMenuId((prev) =>
-                            prev === file.id ? null : file.id
-                          )
-                        }
-                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink sm:h-7 sm:w-7"
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                      </button>
-
-                      {openCardMenuId === file.id && (
-                        <div className="absolute right-0 z-20 mt-1 w-44 rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onPreviewFile(file);
-                              setOpenCardMenuId(null);
-                            }}
-                            className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
-                          >
-                            Inspect document
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onUseFileInTask(file);
-                              setOpenCardMenuId(null);
-                            }}
-                            className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
-                          >
-                            Use in new task
-                          </button>
-                          {onRenameFile && (
-                            <button
-                              type="button"
-                              onClick={() => startRename(file)}
-                              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                              <span>Rename file</span>
-                            </button>
-                          )}
-                          {onDownloadFile && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onDownloadFile(file);
-                                setOpenCardMenuId(null);
-                              }}
-                              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              <span>Download file</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onRemoveFile(file.id);
-                              setOpenCardMenuId(null);
-                            }}
-                            className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-orbit-danger hover:bg-orbit-danger-soft"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Remove file</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )
-        ) : (
-          <div className="mt-6 rounded-2xl border border-orbit-border bg-orbit-surface p-8 text-center">
-            <p className="text-[14px] font-medium text-orbit-ink">
-              No matching files found
-            </p>
-            <p className="mt-1 text-[13px] text-orbit-muted-2">
-              Try clearing your search query or switching the file type filter.
-            </p>
+            {/* Compact Upload Button */}
             <button
               type="button"
-              onClick={() => {
-                setInputValue('');
-                setSearchQuery('');
-                setTypeFilter('All');
-              }}
-              className="mt-3 cursor-pointer rounded-lg border border-orbit-border px-3 py-1.5 text-xs font-medium text-orbit-ink hover:bg-orbit-subtle"
+              onClick={() => fileInputRef.current?.click()}
+              className="hidden h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-orbit-cta px-3 text-[13px] font-medium whitespace-nowrap text-orbit-cta-text shadow-2xs transition-colors hover:bg-orbit-cta-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink sm:inline-flex"
             >
-              Reset filters
+              <Plus className="h-3.5 w-3.5" />
+              <span>Upload</span>
             </button>
           </div>
-        )}
-
-        {/* File Count */}
-        <div className="mt-6 text-[16px] font-medium text-orbit-ink tabular-nums">
-          {visibleFiles.length} {visibleFiles.length === 1 ? 'file' : 'files'}
         </div>
+
+        {/* Category Filter Tabs */}
+        <div
+          role="tablist"
+          aria-label="Library categories"
+          className="mt-4 -mx-4 flex flex-nowrap items-center gap-1 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0"
+        >
+          {LIBRARY_CATEGORY_FILTERS.map((category) => {
+            const isActive = categoryFilter === category;
+            return (
+              <button
+                key={category}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setCategoryFilter(category)}
+                className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal ${
+                  isActive
+                    ? 'bg-orbit-lavender-pill text-orbit-lavender-ink'
+                    : 'text-orbit-muted hover:bg-orbit-subtle hover:text-orbit-ink'
+                }`}
+              >
+                {category}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Date-Grouped Library Items */}
+        {dateGroups.length > 0 ? (
+          <div className="mt-5 space-y-7">
+            {dateGroups.map((group) => (
+              <section key={group.key} aria-label={`${group.label} files`}>
+                <div className="mb-2 flex items-baseline gap-1.5 px-1">
+                  <h2 className="text-[13px] font-semibold text-orbit-ink">{group.label}</h2>
+                  <span className="text-[12.5px] font-normal text-orbit-muted tabular-nums">
+                    ({group.items.length})
+                  </span>
+                </div>
+
+                {viewMode === 'list' ? (
+                  <div className="divide-y divide-orbit-border-subtle">
+                    {group.items.map(({ file, timeLabel }) => (
+                      <div
+                        key={file.id}
+                        className="group flex items-center justify-between gap-3 rounded-xl px-2.5 py-3 transition-colors hover:bg-orbit-surface-soft sm:px-3"
+                      >
+                        {renamingId === file.id ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              commitRename(file.id);
+                            }}
+                            className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                          >
+                            <input
+                              autoFocus
+                              type="text"
+                              aria-label={`New name for ${file.name}`}
+                              value={renameValue}
+                              onChange={(e) => {
+                                setRenameValue(e.target.value);
+                                if (renameError) setRenameError(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  setRenamingId(null);
+                                  setRenameError(null);
+                                }
+                              }}
+                              className="min-w-[180px] flex-1 rounded-lg border border-orbit-teal bg-orbit-surface px-2.5 py-1 text-[13px] font-medium text-orbit-ink focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              className="cursor-pointer rounded-md bg-orbit-cta px-2.5 py-1 text-[11.5px] font-medium text-orbit-cta-text"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingId(null);
+                                setRenameError(null);
+                              }}
+                              className="cursor-pointer rounded-md border border-orbit-border px-2 py-1 text-[11.5px] text-orbit-muted hover:text-orbit-ink"
+                            >
+                              Cancel
+                            </button>
+                            {renameError && (
+                              <p className="w-full text-[11px] font-medium text-orbit-danger">
+                                {renameError}
+                              </p>
+                            )}
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`${file.name} (${file.typeLabel})`}
+                            onClick={() => onPreviewFile(file)}
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus-visible:outline-none"
+                          >
+                            <LibraryFileBadge
+                              extension={file.extension}
+                              name={file.name}
+                              typeLabel={file.typeLabel}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[13.5px] font-semibold text-orbit-ink group-hover:text-orbit-teal">
+                                {file.name}
+                              </div>
+                              <p className="mt-0.5 truncate text-[12px] text-orbit-muted">
+                                {file.summary || `${file.typeLabel} · ${file.sizeLabel}`}
+                              </p>
+                            </div>
+                          </button>
+                        )}
+
+                        <div className="flex shrink-0 items-center gap-3">
+                          <span className="hidden text-[12px] text-orbit-muted tabular-nums sm:inline">
+                            {timeLabel}
+                          </span>
+                          <div className="relative shrink-0" data-library-menu="true">
+                            <button
+                              type="button"
+                              aria-label={`Options for ${file.name}`}
+                              onClick={() => {
+                                setFilterPopoverOpen(false);
+                                setOpenCardMenuId((prev) =>
+                                  prev === file.id ? null : file.id
+                                );
+                              }}
+                              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+                            >
+                              <MoreHorizontal className="h-4 w-4" />
+                            </button>
+
+                            {openCardMenuId === file.id && renderFileActionMenu(file)}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {group.items.map(({ file, timeLabel }) => (
+                      <div
+                        key={file.id}
+                        className="group relative flex flex-col justify-between rounded-2xl border border-orbit-border bg-orbit-surface p-4 transition-colors hover:border-orbit-border-strong hover:bg-orbit-surface-soft"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          {renamingId === file.id ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                commitRename(file.id);
+                              }}
+                              className="min-w-0 flex-1 space-y-1.5"
+                            >
+                              <input
+                                autoFocus
+                                type="text"
+                                aria-label={`New name for ${file.name}`}
+                                value={renameValue}
+                                onChange={(e) => {
+                                  setRenameValue(e.target.value);
+                                  if (renameError) setRenameError(null);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    setRenamingId(null);
+                                    setRenameError(null);
+                                  }
+                                }}
+                                className="w-full rounded-lg border border-orbit-teal bg-orbit-surface px-2.5 py-1 text-[13px] font-medium text-orbit-ink focus:outline-none"
+                              />
+                              {renameError && (
+                                <p className="text-[11px] font-medium text-orbit-danger">
+                                  {renameError}
+                                </p>
+                              )}
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="submit"
+                                  className="cursor-pointer rounded-md bg-orbit-cta px-2.5 py-1 text-[11px] font-medium text-orbit-cta-text"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRenamingId(null);
+                                    setRenameError(null);
+                                  }}
+                                  className="cursor-pointer rounded-md border border-orbit-border px-2 py-1 text-[11px] text-orbit-muted hover:text-orbit-ink"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </form>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`${file.name} (${file.typeLabel})`}
+                              onClick={() => onPreviewFile(file)}
+                              className="flex min-w-0 cursor-pointer items-start gap-3 text-left focus-visible:outline-none"
+                            >
+                              <LibraryFileBadge
+                                extension={file.extension}
+                                name={file.name}
+                                typeLabel={file.typeLabel}
+                              />
+                              <div className="min-w-0">
+                                <span className="block break-words text-[13.5px] leading-snug font-semibold text-orbit-ink group-hover:text-orbit-teal">
+                                  {file.name}
+                                </span>
+                                <p className="mt-0.5 line-clamp-2 text-[12px] text-orbit-muted">
+                                  {file.summary || `${file.typeLabel} · ${file.sizeLabel}`}
+                                </p>
+                              </div>
+                            </button>
+                          )}
+
+                          <div className="relative shrink-0" data-library-menu="true">
+                            <button
+                              type="button"
+                              aria-label={`Options for ${file.name}`}
+                              onClick={() => {
+                                setFilterPopoverOpen(false);
+                                setOpenCardMenuId((prev) =>
+                                  prev === file.id ? null : file.id
+                                );
+                              }}
+                              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-orbit-muted-2 hover:bg-orbit-pill hover:text-orbit-ink"
+                            >
+                              <MoreHorizontal className="h-4 w-4" />
+                            </button>
+
+                            {openCardMenuId === file.id && renderFileActionMenu(file)}
+                          </div>
+                        </div>
+
+                        <div className="mt-3 flex items-center justify-between gap-2 text-[12px] text-orbit-muted tabular-nums">
+                          <span>{timeLabel}</span>
+                          <span>{file.sizeLabel}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ))}
+          </div>
+        ) : (
+          <div className="mt-8 rounded-2xl border border-orbit-border bg-orbit-surface p-8 text-center">
+            <p className="text-[14px] font-medium text-orbit-ink">
+              {hasActiveFilters ? 'No matching files found' : 'No files in Library yet'}
+            </p>
+            <p className="mt-1 text-[13px] text-orbit-muted-2">
+              {hasActiveFilters
+                ? 'Try clearing your search query or switching to All categories.'
+                : 'Upload documents or drag and drop files anywhere here.'}
+            </p>
+            <div className="mt-4 flex items-center justify-center gap-2">
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInputValue('');
+                    setSearchQuery('');
+                    setCategoryFilter('All');
+                    setTypeFilter('All');
+                  }}
+                  className="cursor-pointer rounded-xl border border-orbit-border px-3.5 py-1.5 text-[12.5px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                >
+                  Reset filters
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="cursor-pointer rounded-xl bg-orbit-cta px-3.5 py-1.5 text-[12.5px] font-medium text-orbit-cta-text hover:bg-orbit-cta-hover"
+                >
+                  Upload files
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

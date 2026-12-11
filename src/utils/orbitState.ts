@@ -7,6 +7,7 @@ import {
   IntegrationCategory,
   IntegrationItem,
   IntegrationSortOption,
+  LibraryCategoryFilter,
   LibraryFile,
   LibrarySortOption,
   OrbitView,
@@ -18,10 +19,20 @@ import {
   ThemeMode,
   ToastVariant,
   WorkspaceNotification,
+  WorkspaceSkill,
+  WorkspaceSkillCategory,
   WorkspaceTab,
 } from '../types/orbit';
 import { INITIAL_ACTIVE_TASK } from '../data/orbitSeed';
+import {
+  advanceTaskStep,
+  formatFileTypeLabel,
+  inferLibraryFileExtension,
+  processWorkspaceTitle,
+} from './workspaceMemory';
 import { computeNextRunAt, formatNextRunLabel } from './schedulerEngine';
+
+export { advanceTaskStep, formatFileTypeLabel, inferLibraryFileExtension };
 
 export function filterLibraryFiles(
   files: LibraryFile[],
@@ -61,30 +72,205 @@ export function filterLibraryFiles(
     .map((entry) => entry.file);
 }
 
-export function inferLibraryFileExtension(
-  filename: string
-): LibraryFile['extension'] {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith('.pdf')) return 'PDF';
-  if (lower.endsWith('.docx') || lower.endsWith('.doc')) return 'DOCX';
-  if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) {
-    return 'XLSX';
+export const LIBRARY_CATEGORY_FILTERS: LibraryCategoryFilter[] = [
+  'All',
+  'Text & PDF',
+  'Websites',
+  'Slides',
+  'Games',
+  'Spreadsheets',
+  'Images',
+  'Videos',
+  'Audio',
+  'Mobile apps',
+  'Others',
+];
+
+export function classifyLibraryFileCategory(
+  file: Pick<LibraryFile, 'name' | 'typeLabel' | 'extension' | 'mimeType' | 'summary'>
+): Exclude<LibraryCategoryFilter, 'All'> {
+  const nameLower = (file.name || '').toLowerCase();
+  const typeLower = (file.typeLabel || '').toLowerCase();
+  const mimeLower = (file.mimeType || '').toLowerCase();
+  const summaryLower = (file.summary || '').toLowerCase();
+
+  if (/\.(mp4|mov|webm|mkv|avi)$/i.test(nameLower) || mimeLower.startsWith('video/')) {
+    return 'Videos';
   }
-  return 'Other';
+  if (/\.(mp3|wav|m4a|ogg|flac|aac)$/i.test(nameLower) || mimeLower.startsWith('audio/')) {
+    return 'Audio';
+  }
+  if (
+    /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(nameLower) ||
+    mimeLower.startsWith('image/')
+  ) {
+    return 'Images';
+  }
+  if (/\.(pptx?|key)$/i.test(nameLower) || /\b(slide|slides|deck|presentation)\b/i.test(`${nameLower} ${typeLower}`)) {
+    return 'Slides';
+  }
+  if (/\.(xlsx|xls|csv|tsv)$/i.test(nameLower) || file.extension === 'XLSX' || typeLower.includes('spreadsheet')) {
+    return 'Spreadsheets';
+  }
+  if (/\.(html?|css|jsx|tsx)$/i.test(nameLower) || /\b(website|landing page|html)\b/i.test(`${nameLower} ${typeLower}`)) {
+    return 'Websites';
+  }
+  if (/\b(game|arcade|puzzle|tetris|chess|canvas game)\b/i.test(`${nameLower} ${typeLower} ${summaryLower}`)) {
+    return 'Games';
+  }
+  if (/\b(mobile app|ios|android|flutter|react native)\b/i.test(`${nameLower} ${typeLower} ${summaryLower}`)) {
+    return 'Mobile apps';
+  }
+  if (
+    file.extension === 'PDF' ||
+    file.extension === 'DOCX' ||
+    /\.(pdf|docx?|md|txt|rtf)$/i.test(nameLower) ||
+    typeLower.includes('document') ||
+    typeLower.includes('pdf') ||
+    typeLower.includes('text')
+  ) {
+    return 'Text & PDF';
+  }
+  return 'Others';
 }
 
-export function formatFileTypeLabel(extension: LibraryFile['extension']): string {
-  switch (extension) {
-    case 'PDF':
-      return 'PDF document';
-    case 'DOCX':
-      return 'DOCX document';
-    case 'XLSX':
-      return 'XLSX spreadsheet';
-    default:
-      return 'Workspace document';
-  }
+export function filterLibraryFilesByCategory(
+  files: LibraryFile[],
+  query: string,
+  categoryFilter: LibraryCategoryFilter = 'All',
+  typeFilter: FileTypeFilter = 'All',
+  sortBy: LibrarySortOption = 'date-desc'
+): LibraryFile[] {
+  const base = filterLibraryFiles(files, query, typeFilter, sortBy);
+  if (categoryFilter === 'All') return base;
+  return base.filter((file) => classifyLibraryFileCategory(file) === categoryFilter);
 }
+
+const MONTH_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatClockTime(date: Date): string {
+  let hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  return `${String(hours).padStart(2, '0')}:${minutes} ${ampm}`;
+}
+
+export function getLibraryFileGroupMetadata(
+  file: Pick<LibraryFile, 'addedAtIso' | 'addedDate'>,
+  nowMs: number = Date.now()
+): { key: string; label: string; timeLabel: string } {
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - DAY_MS;
+
+  if (file.addedAtIso) {
+    const parsed = Date.parse(file.addedAtIso);
+    if (!Number.isNaN(parsed)) {
+      const d = new Date(parsed);
+      const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const timeLabel = formatClockTime(d);
+      if (dayStart === startOfToday) {
+        return { key: 'today', label: 'Today', timeLabel };
+      }
+      if (dayStart === startOfYesterday) {
+        return { key: 'yesterday', label: 'Yesterday', timeLabel };
+      }
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+      const label = `${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`;
+      return { key, label, timeLabel };
+    }
+  }
+
+  const rawLabel = (file.addedDate || '').trim();
+  const lower = rawLabel.toLowerCase();
+  if (!rawLabel || lower === 'just now' || lower.startsWith('today')) {
+    const timeMatch = rawLabel.match(/(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
+    return {
+      key: 'today',
+      label: 'Today',
+      timeLabel: timeMatch ? timeMatch[1].toUpperCase() : rawLabel || 'Today',
+    };
+  }
+  if (lower.startsWith('yesterday')) {
+    const timeMatch = rawLabel.match(/(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
+    return {
+      key: 'yesterday',
+      label: 'Yesterday',
+      timeLabel: timeMatch ? timeMatch[1].toUpperCase() : 'Yesterday',
+    };
+  }
+
+  const parsedLabel = Date.parse(rawLabel.replace(/,\s*\d{1,2}:\d{2}\s*(?:am|pm)$/i, '').trim());
+  if (!Number.isNaN(parsedLabel)) {
+    const d = new Date(parsedLabel);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+    const label = `${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`;
+    const timeMatch = rawLabel.match(/(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
+    return {
+      key,
+      label,
+      timeLabel: timeMatch ? timeMatch[1].toUpperCase() : rawLabel,
+    };
+  }
+
+  return {
+    key: `label:${rawLabel}`,
+    label: rawLabel,
+    timeLabel: rawLabel,
+  };
+}
+
+export function groupLibraryFilesByDate(
+  files: LibraryFile[],
+  nowMs: number = Date.now()
+): Array<{
+  key: string;
+  label: string;
+  items: Array<{ file: LibraryFile; timeLabel: string }>;
+}> {
+  const groups: Array<{
+    key: string;
+    label: string;
+    items: Array<{ file: LibraryFile; timeLabel: string }>;
+  }> = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const file of files) {
+    const meta = getLibraryFileGroupMetadata(file, nowMs);
+    const existingIdx = indexByKey.get(meta.key);
+    if (existingIdx !== undefined) {
+      groups[existingIdx].items.push({ file, timeLabel: meta.timeLabel });
+    } else {
+      indexByKey.set(meta.key, groups.length);
+      groups.push({
+        key: meta.key,
+        label: meta.label,
+        items: [{ file, timeLabel: meta.timeLabel }],
+      });
+    }
+  }
+  return groups;
+}
+
+
 
 export function filterAndSortIntegrations(
   integrations: IntegrationItem[],
@@ -111,6 +297,80 @@ export function filterAndSortIntegrations(
     return [...filtered].sort((a, b) => Number(b.connected) - Number(a.connected));
   }
   return filtered;
+}
+
+export function filterWorkspaceSkills(
+  skills: WorkspaceSkill[],
+  query: string,
+  category: WorkspaceSkillCategory = 'All',
+  onlyAdded = false
+): WorkspaceSkill[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  return skills.filter((skill) => {
+    if (onlyAdded && !skill.added) return false;
+    if (category !== 'All' && skill.category !== category) return false;
+    if (!normalizedQuery) return true;
+    return (
+      skill.name.toLowerCase().includes(normalizedQuery) ||
+      skill.description.toLowerCase().includes(normalizedQuery) ||
+      skill.category.toLowerCase().includes(normalizedQuery)
+    );
+  });
+}
+
+export function toggleSkillAddedInList(
+  skills: WorkspaceSkill[],
+  skillId: string
+): WorkspaceSkill[] {
+  return skills.map((skill) =>
+    skill.id === skillId ? { ...skill, added: !skill.added } : skill
+  );
+}
+
+export function createWorkspaceSkill(input: {
+  name: string;
+  description: string;
+  category: Exclude<WorkspaceSkillCategory, 'All'>;
+  promptTemplate: string;
+  recommendedMode?: AgentMode;
+  canvasPreferred?: boolean;
+}): WorkspaceSkill {
+  const name = input.name.trim();
+  const description = input.description.trim();
+  const promptTemplate = input.promptTemplate.trim();
+  if (!name || !promptTemplate) {
+    throw new Error('Skill name and instruction prompt are required.');
+  }
+  const iconMap: Record<Exclude<WorkspaceSkillCategory, 'All'>, WorkspaceSkill['iconKey']> = {
+    Research: 'research',
+    Data: 'spreadsheet',
+    Documents: 'document',
+    Engineering: 'code',
+    Communication: 'mail',
+  };
+  return {
+    id: `skill-custom-${Date.now()}`,
+    name,
+    description: description || `Reusable ${input.category.toLowerCase()} workflow skill`,
+    category: input.category,
+    iconKey: iconMap[input.category],
+    promptTemplate,
+    recommendedMode: input.recommendedMode ?? 'agent',
+    canvasPreferred: input.canvasPreferred ?? false,
+    added: true,
+    verified: false,
+    isCustom: true,
+  };
+}
+
+export function composePromptWithActiveSkill(
+  prompt: string,
+  skill?: WorkspaceSkill | null
+): string {
+  const cleanPrompt = prompt.trim();
+  if (!skill) return cleanPrompt;
+  if (!cleanPrompt) return skill.promptTemplate;
+  return `[Skill: ${skill.name} — ${skill.promptTemplate}]\n\n${cleanPrompt}`;
 }
 
 export function toggleScheduleInList(
@@ -308,8 +568,7 @@ export function buildTaskFromPrompt(
   if (!cleanPrompt) {
     throw new Error('Please describe a task before running.');
   }
-  const shortTitle =
-    cleanPrompt.length > 34 ? `${cleanPrompt.slice(0, 31).trim()}...` : cleanPrompt;
+  const shortTitle = processWorkspaceTitle(cleanPrompt, { maxLength: 42 });
   const sourcesCount = Math.max(1, attachedNames.length || 3);
   const generated = generateTaskOutput(cleanPrompt, attachedNames);
 
@@ -348,71 +607,7 @@ export function buildTaskFromPrompt(
   };
 }
 
-export function advanceTaskStep(
-  task: ActiveWorkspaceTask,
-  stage: 1 | 2 | 3
-): ActiveWorkspaceTask {
-  if (stage === 1) {
-    return {
-      ...task,
-      steps: [
-        { id: 'step-1', label: 'Understanding request', status: 'completed' },
-        { id: 'step-2', label: 'Searching sources', status: 'completed' },
-        {
-          id: 'step-3',
-          label: 'Preparing summary',
-          status: 'active',
-          subSteps: [
-            { id: 'sub-1', label: 'Extracting key findings', status: 'completed' },
-            { id: 'sub-2', label: 'Drafting comparison', status: 'active' },
-            { id: 'sub-3', label: 'Finalizing summary', status: 'pending' },
-          ],
-        },
-      ],
-    };
-  }
-  if (stage === 2) {
-    return {
-      ...task,
-      steps: [
-        { id: 'step-1', label: 'Understanding request', status: 'completed' },
-        { id: 'step-2', label: 'Searching sources', status: 'completed' },
-        {
-          id: 'step-3',
-          label: 'Preparing summary',
-          status: 'active',
-          subSteps: [
-            { id: 'sub-1', label: 'Extracting key findings', status: 'completed' },
-            { id: 'sub-2', label: 'Drafting comparison', status: 'completed' },
-            { id: 'sub-3', label: 'Finalizing summary', status: 'active' },
-          ],
-        },
-      ],
-    };
-  }
-  return {
-    ...task,
-    swarmAgents: task.swarmAgents?.map((agent) => ({
-      ...agent,
-      status: 'completed' as const,
-      progressPercent: 100,
-    })),
-    steps: [
-      { id: 'step-1', label: 'Understanding request', status: 'completed' },
-      { id: 'step-2', label: 'Searching sources', status: 'completed' },
-      {
-        id: 'step-3',
-        label: 'Preparing summary',
-        status: 'completed',
-        subSteps: [
-          { id: 'sub-1', label: 'Extracting key findings', status: 'completed' },
-          { id: 'sub-2', label: 'Drafting comparison', status: 'completed' },
-          { id: 'sub-3', label: 'Finalizing summary', status: 'completed' },
-        ],
-      },
-    ],
-  };
-}
+
 
 export function getViewLabel(view: OrbitView): string {
   switch (view) {
@@ -542,6 +737,7 @@ export function createEmptyTabSession(defaultMode: AgentMode = 'agent'): TabSess
     promptValue: '',
     agentMode: defaultMode,
     attachedFiles: [],
+    activeSkillId: null,
     activeRecentTaskId: null,
     activeTask: {
       ...INITIAL_ACTIVE_TASK,

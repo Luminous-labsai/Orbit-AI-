@@ -94,7 +94,7 @@ interface LibraryViewSkeletonProps {
 }
 
 export function LibraryViewSkeleton({
-  viewMode = 'grid',
+  viewMode = 'list',
 }: LibraryViewSkeletonProps) {
   const count = getLibrarySkeletonCount(viewMode);
 
@@ -103,87 +103,73 @@ export function LibraryViewSkeleton({
       role="status"
       aria-busy="true"
       aria-label="Loading workspace library"
-      className="flex-1 overflow-y-auto px-4 py-6 sm:px-12 sm:py-10"
+      className="flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-8"
     >
       <span className="sr-only">Loading Orbit Library files...</span>
 
-      <div className="mx-auto max-w-[1060px]">
-        {/* Header Skeleton */}
-        <SkeletonBlock className="h-8 w-32 rounded-xl sm:h-9 sm:w-36" />
-        <SkeletonBlock className="mt-2 h-4 w-64" />
-
-        {/* Controls Bar Skeleton */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 sm:mt-6">
-          <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto sm:gap-3">
-            <SkeletonBlock className="h-9 min-w-[180px] flex-1 rounded-xl sm:w-[330px] sm:flex-none" />
-            <SkeletonBlock className="h-9 w-24 rounded-xl" />
-          </div>
+      <div className="mx-auto max-w-[1040px]">
+        {/* Header Row Skeleton */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <SkeletonBlock className="h-7 w-24 rounded-lg" />
           <div className="flex items-center gap-2">
-            <SkeletonBlock className="h-9 w-24 rounded-xl" />
-            <SkeletonBlock className="h-9 w-24 rounded-xl" />
+            <SkeletonBlock className="h-9 w-48 rounded-xl sm:w-[220px]" />
+            <SkeletonBlock className="h-9 w-9 rounded-xl" />
             <SkeletonBlock className="h-9 w-16 rounded-xl" />
+            <SkeletonBlock className="h-9 w-20 rounded-xl" />
           </div>
         </div>
 
-        {/* Upload Dropzone Skeleton */}
-        <div className="mt-5 rounded-2xl border border-orbit-border-soft bg-orbit-surface-soft p-2">
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-orbit-border px-6 py-8">
-            <SkeletonBlock className="h-8 w-8 rounded-xl" />
-            <SkeletonBlock className="mt-3 h-4 w-64" />
-            <SkeletonBlock className="mt-2 h-3.5 w-52" />
-          </div>
+        {/* Category Tabs Skeleton */}
+        <div className="mt-4 flex flex-wrap items-center gap-1.5">
+          {['w-10', 'w-20', 'w-16', 'w-14', 'w-24', 'w-16'].map((wClass, idx) => (
+            <SkeletonBlock key={idx} className={`h-7 ${wClass} rounded-lg`} />
+          ))}
         </div>
 
-        {/* File Cards Grid / List Skeleton */}
+        {/* File Rows Skeleton */}
         {viewMode === 'grid' ? (
-          <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: count }).map((_, idx) => (
               <div
                 key={idx}
-                className="flex flex-col justify-between rounded-2xl border border-orbit-border bg-orbit-surface p-4 shadow-2xs"
+                className="flex flex-col justify-between rounded-2xl border border-orbit-border bg-orbit-surface p-4"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <SkeletonBlock className="h-9 w-9 shrink-0 rounded-xl" />
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <SkeletonBlock className="h-4 w-full" />
-                      <SkeletonBlock className="h-3 w-20" />
-                    </div>
+                <div className="flex items-start gap-3">
+                  <SkeletonBlock className="h-8 w-8 shrink-0 rounded-lg" />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <SkeletonBlock className="h-4 w-3/4" />
+                    <SkeletonBlock className="h-3 w-full" />
                   </div>
-                  <SkeletonBlock className="h-6 w-6 shrink-0 rounded-md" />
                 </div>
-                <div className="mt-4 flex items-center gap-2">
-                  <SkeletonBlock className="h-3.5 w-20" />
-                  <SkeletonBlock className="h-5 w-24 rounded-full" />
+                <div className="mt-3 flex justify-between">
+                  <SkeletonBlock className="h-3 w-14" />
+                  <SkeletonBlock className="h-3 w-12" />
                 </div>
               </div>
             ))}
           </div>
         ) : (
-          <div className="mt-6 divide-y divide-orbit-border-subtle rounded-2xl border border-orbit-border bg-orbit-surface shadow-2xs">
+          <div className="mt-6 divide-y divide-orbit-border-subtle">
             {Array.from({ length: count }).map((_, idx) => (
               <div
                 key={idx}
-                className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5"
+                className="flex items-center justify-between gap-3 px-2.5 py-3 sm:px-3"
               >
                 <div className="flex min-w-0 flex-1 items-center gap-3">
-                  <SkeletonBlock className="h-9 w-9 shrink-0 rounded-xl" />
+                  <SkeletonBlock className="h-8 w-8 shrink-0 rounded-lg" />
                   <div className="min-w-0 flex-1 space-y-1.5">
-                    <SkeletonBlock className="h-4 w-48 max-w-full" />
-                    <SkeletonBlock className="h-3 w-32" />
+                    <SkeletonBlock className="h-4 w-52 max-w-full" />
+                    <SkeletonBlock className="h-3 w-80 max-w-full" />
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
-                  <SkeletonBlock className="hidden h-3.5 w-20 sm:block" />
-                  <SkeletonBlock className="h-8 w-24 rounded-lg" />
+                  <SkeletonBlock className="hidden h-3 w-14 sm:block" />
+                  <SkeletonBlock className="h-8 w-8 rounded-lg" />
                 </div>
               </div>
             ))}
           </div>
         )}
-
-        {/* File Count Footer Skeleton */}
-        <SkeletonBlock className="mt-6 h-5 w-20" />
       </div>
     </div>
   );

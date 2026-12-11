@@ -17,6 +17,7 @@ import {
   normalizeScheduleItem,
   reconcileSchedules,
 } from '../utils/schedulerEngine.ts';
+import { sanitizeAutomationSummaryExcerpt } from '../utils/workspaceMemory.ts';
 import { callGeminiWithFallback } from './agentRunner.ts';
 import { extractThoughtAndTextFromResponse } from './documentParser.ts';
 
@@ -471,10 +472,8 @@ export class BackgroundScheduler {
 
     if (!summary) {
       if (ctx.fileContent) {
-        const snippet = ctx.fileContent.replace(/\s+/g, ' ').trim().slice(0, 210);
-        summary = `${params.action}: ${snippet}${
-          ctx.fileContent.length > 210 ? '...' : ''
-        }`;
+        const snippet = sanitizeAutomationSummaryExcerpt(ctx.fileContent, 210);
+        summary = `${params.action}: ${snippet}`;
       } else if (ctx.meetingTitle || ctx.meetingNotes) {
         summary = `Follow-up notes drafted for "${ctx.meetingTitle || 'Workspace meeting'}": captured key decisions, owners, and next action items.`;
       } else if (ctx.sharedTarget || params.eventType === 'task_shared') {

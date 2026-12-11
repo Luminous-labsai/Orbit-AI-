@@ -1,23 +1,31 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import {
-  AtSign,
-  Calendar,
-  ChevronDown,
+  ArrowLeft,
+  ArrowUp,
+  ArrowUpRight,
+  BookOpen,
+  Check,
+  ChevronRight,
+  Columns2,
   FileText,
   Folder,
+  History,
   Layers,
   Mic,
   Paperclip,
   Pause,
   Play,
+  Plug,
+  Plus,
   Puzzle,
+  Search,
   Send,
   Share2,
-  Sparkles,
+  ShieldCheck,
+  SlidersHorizontal,
   Square,
   X,
 } from 'lucide-react';
-import { SUGGESTED_TASKS } from '../../data/orbitSeed';
 import {
   ActiveWorkspaceTask,
   AgentMode,
@@ -28,11 +36,14 @@ import {
   ProfileSettings,
   RecentTask,
   ToastVariant,
+  WorkspaceLayoutMode,
+  WorkspaceSkill,
 } from '../../types/orbit';
 import { buildContextMentions } from '../../utils/agentEngine';
 import {
   MAX_TASK_PROMPT_CHARS,
   WARN_TASK_PROMPT_CHARS,
+  filterWorkspaceSkills,
   hasBlockedDragMime,
   validateTaskPrompt,
 } from '../../utils/orbitState';
@@ -44,6 +55,14 @@ import {
   SpeechRecognitionInstance,
 } from '../../utils/voiceCommands';
 import { ChatThread } from '../ChatThread';
+import {
+  IntegrationBrandIcon,
+  LibraryFileBadge,
+  LogoVariant,
+  OrbitLogo,
+  TealSwitch,
+  WorkspaceSkillIcon,
+} from '../OrbitIcons';
 import { TasksViewSkeleton, ViewSuspenseFallback } from '../Skeletons';
 
 const ArtifactCanvasPane = React.lazy(() =>
@@ -79,8 +98,11 @@ interface TasksViewProps {
   artifactsById: Record<string, ArtifactItem>;
   activeArtifact: ArtifactItem | null;
   canvasMode?: boolean;
+  workspaceLayout?: WorkspaceLayoutMode;
+  onChangeWorkspaceLayout?: (layout: WorkspaceLayoutMode) => void;
   onToggleCanvasMode?: () => void;
   onOpenArtifact: (artifactId: string) => void;
+  onOpenMessageInCanvas?: (message: ChatMessage, suggestedTitle?: string) => void;
   onUpdateArtifact: (updated: ArtifactItem) => void;
   onReviseArtifact: (instruction: string) => void;
   isRevisingArtifact?: boolean;
@@ -88,7 +110,14 @@ interface TasksViewProps {
   onShareArtifact?: (artifact: ArtifactItem, target?: string) => void;
   onShareCurrentTask?: () => void;
   onOpenIntegrations?: () => void;
+  onOpenSkillsView?: (opts?: { openCreate?: boolean }) => void;
+  onOpenLibrary?: () => void;
+  onToggleIntegration?: (integrationId: string) => void;
   onConnectIntegration?: (integrationId: string) => void;
+  onSelectRecentTask?: (task: RecentTask) => void;
+  skills?: WorkspaceSkill[];
+  activeSkillId?: string | null;
+  onSelectSkill?: (skill: WorkspaceSkill | null) => void;
   onScheduleFromTask: (title: string, prompt?: string) => void;
   onOpenSourceFile: (filename: string) => void;
   onNewChat: () => void;
@@ -99,21 +128,15 @@ interface TasksViewProps {
   onNotify: (title: string, description?: string, variant?: ToastVariant) => void;
   isLoading?: boolean;
   supabaseToken?: string | null;
+  logoVariant?: LogoVariant;
 }
-
-const MODE_LABELS: Record<AgentMode, string> = {
-  agent: 'Autonomous Agent',
-  research: 'Deep Research',
-  swarm: 'Specialist Swarm',
-  fast: 'Fast',
-};
 
 export function TasksView({
   activeTabId,
   activeRecentTaskId,
   promptValue,
   onPromptChange,
-  agentMode,
+  agentMode: _agentMode,
   onAgentModeChange,
   attachedFiles,
   onAttachFiles,
@@ -134,8 +157,11 @@ export function TasksView({
   artifactsById,
   activeArtifact,
   canvasMode = false,
+  workspaceLayout,
+  onChangeWorkspaceLayout,
   onToggleCanvasMode,
   onOpenArtifact,
+  onOpenMessageInCanvas,
   onUpdateArtifact,
   onReviseArtifact,
   isRevisingArtifact = false,
@@ -143,7 +169,14 @@ export function TasksView({
   onShareArtifact,
   onShareCurrentTask,
   onOpenIntegrations,
+  onOpenSkillsView,
+  onOpenLibrary,
+  onToggleIntegration,
   onConnectIntegration,
+  onSelectRecentTask,
+  skills = [],
+  activeSkillId = null,
+  onSelectSkill,
   onScheduleFromTask,
   onOpenSourceFile,
   onNewChat,
@@ -154,6 +187,7 @@ export function TasksView({
   onNotify,
   isLoading = false,
   supabaseToken,
+  logoVariant = 'nexus',
 }: TasksViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -171,15 +205,27 @@ export function TasksView({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
-  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [plusSubmenu, setPlusSubmenu] = useState<'skills' | 'recent' | 'library' | null>(null);
+  const [skillsSearchQuery, setSkillsSearchQuery] = useState('');
+  const [connectorsMenuOpen, setConnectorsMenuOpen] = useState(false);
+  const [connectorSearchQuery, setConnectorSearchQuery] = useState('');
 
-  const modeMenuRef = useRef<HTMLDivElement>(null);
+  const activeSkill = activeSkillId
+    ? skills.find((s) => s.id === activeSkillId) ?? null
+    : null;
+
+  const plusMenuRef = useRef<HTMLDivElement>(null);
+  const connectorsMenuRef = useRef<HTMLDivElement>(null);
   const contextPickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setValidationError(null);
     setMentionQuery(null);
     setActiveMentionIndex(0);
+    setPlusMenuOpen(false);
+    setPlusSubmenu(null);
+    setConnectorsMenuOpen(false);
   }, [activeTabId, activeTask.id, messages.length === 0]);
 
   useEffect(() => {
@@ -187,11 +233,21 @@ export function TasksView({
   }, [mentionQuery]);
 
   useEffect(() => {
-    if (!modeMenuOpen && mentionQuery === null) return;
+    if (!plusMenuOpen && !connectorsMenuOpen && mentionQuery === null) {
+      return;
+    }
     const handleOutsideClick = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (modeMenuOpen && modeMenuRef.current && !modeMenuRef.current.contains(target)) {
-        setModeMenuOpen(false);
+      if (plusMenuOpen && plusMenuRef.current && !plusMenuRef.current.contains(target)) {
+        setPlusMenuOpen(false);
+        setPlusSubmenu(null);
+      }
+      if (
+        connectorsMenuOpen &&
+        connectorsMenuRef.current &&
+        !connectorsMenuRef.current.contains(target)
+      ) {
+        setConnectorsMenuOpen(false);
       }
       if (mentionQuery !== null && contextPickerRef.current && !contextPickerRef.current.contains(target)) {
         const contextBtn = document.querySelector('[data-context-button="true"]');
@@ -202,7 +258,9 @@ export function TasksView({
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setModeMenuOpen(false);
+        setPlusMenuOpen(false);
+        setPlusSubmenu(null);
+        setConnectorsMenuOpen(false);
         setMentionQuery(null);
       }
     };
@@ -212,7 +270,7 @@ export function TasksView({
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [modeMenuOpen, mentionQuery]);
+  }, [plusMenuOpen, connectorsMenuOpen, mentionQuery]);
 
   const voiceAutoRunRef = useRef(voiceAutoRun);
   voiceAutoRunRef.current = voiceAutoRun;
@@ -263,8 +321,8 @@ export function TasksView({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const maxHeight = inConversation ? 132 : 220;
-    const minHeight = inConversation ? 40 : 72;
+    const maxHeight = inConversation ? 132 : 160;
+    const minHeight = 44;
     const targetHeight = Math.max(minHeight, Math.min(el.scrollHeight, maxHeight));
     el.style.height = `${targetHeight}px`;
   }, [promptValue, inConversation, canvasMode, isRunning]);
@@ -281,7 +339,6 @@ export function TasksView({
 
     const match = nextVal.match(/@([a-zA-Z0-9._\-\s]{0,24})$/);
     if (match) {
-      setModeMenuOpen(false);
       setMentionQuery(match[1]);
     } else {
       setMentionQuery(null);
@@ -605,9 +662,7 @@ export function TasksView({
           ref={contextPickerRef}
           role="listbox"
           aria-label="Context mentions"
-          className={`absolute right-2 left-2 z-30 overflow-hidden rounded-2xl border border-orbit-border bg-orbit-surface p-1.5 shadow-2xl sm:right-auto sm:left-4 sm:w-[380px] ${
-            compact ? 'bottom-full mb-2' : 'top-full mt-2'
-          }`}
+          className="absolute right-2 bottom-full left-2 z-30 mb-2 overflow-hidden rounded-2xl border border-orbit-border bg-orbit-surface p-1.5 shadow-2xl sm:right-auto sm:left-4 sm:w-[380px]"
         >
           <div className="px-2.5 py-1.5 text-[11px] font-semibold text-orbit-muted-2">
             Ground with workspace context
@@ -657,13 +712,7 @@ export function TasksView({
         </div>
       )}
 
-      <div
-        className={
-          compact
-            ? 'px-3 pt-2 pb-1.5 sm:px-4 sm:pt-3 sm:pb-2'
-            : 'px-4 pt-3.5 pb-2.5 sm:px-5 sm:pt-4 sm:pb-3'
-        }
-      >
+      <div className="px-4 pt-3.5 pb-1.5 sm:px-4 sm:pt-3.5 sm:pb-2">
         <label htmlFor="orbit-task-prompt" className="sr-only">
           Task prompt
         </label>
@@ -699,15 +748,12 @@ export function TasksView({
                 }
               }
             }
-            if (
-              e.key === 'Enter' &&
-              (e.metaKey || e.ctrlKey || (compact && !e.shiftKey))
-            ) {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
               e.preventDefault();
               handleSubmit(e);
             }
           }}
-          rows={compact ? 1 : 3}
+          rows={1}
           placeholder={
             isRunning
               ? 'Steer Orbit mid-run...'
@@ -715,17 +761,29 @@ export function TasksView({
               ? compact
                 ? 'Ask Orbit to update Canvas...'
                 : 'Describe what you want Orbit to create directly in Canvas...'
-              : compact
+              : inConversation
               ? 'Reply or type @ for context...'
-              : 'Chat with Orbit, ask a question, or type @ for files & tools...'
+              : 'Message Orbit or ask a question...'
           }
-          className={`w-full resize-none border-0 bg-transparent text-[14.5px] leading-relaxed text-orbit-ink placeholder:text-orbit-faint focus:outline-none sm:text-[15px] ${
-            compact ? 'min-h-[40px] sm:min-h-[44px]' : ''
-          }`}
+          className="min-h-[44px] w-full resize-none border-0 bg-transparent text-[14.5px] leading-relaxed text-orbit-ink placeholder:text-orbit-faint focus:outline-none sm:text-[15px]"
         />
 
-        {attachedFiles.length > 0 && (
+        {(activeSkill || attachedFiles.length > 0) && (
           <div className="mt-2 flex flex-wrap gap-2">
+            {activeSkill && (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-orbit-lavender-border bg-orbit-lavender-soft px-2.5 py-1 text-[12px] font-medium text-orbit-lavender-text">
+                <Puzzle className="h-3.5 w-3.5 text-orbit-purple" />
+                <span>Skill: {activeSkill.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove skill ${activeSkill.name}`}
+                  onClick={() => onSelectSkill?.(null)}
+                  className="cursor-pointer rounded p-0.5 text-orbit-muted-2 hover:bg-orbit-hover hover:text-orbit-ink"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
             {attachedFiles.map((name) => (
               <span
                 key={name}
@@ -804,12 +862,8 @@ export function TasksView({
         )}
       </div>
 
-      <div
-        className={`flex flex-col gap-2 border-t border-orbit-border-subtle sm:flex-row sm:items-center sm:justify-between ${
-          compact ? 'px-3 py-2 sm:px-4 sm:py-2.5' : 'px-3.5 py-2.5 sm:px-4 sm:py-2.5'
-        }`}
-      >
-        <div className="flex flex-wrap items-center gap-1">
+      <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1 sm:px-3.5 sm:pb-3">
+        <div className="flex shrink-0 items-center gap-1.5">
           <input
             ref={fileInputRef}
             type="file"
@@ -820,122 +874,517 @@ export function TasksView({
               e.target.value = '';
             }}
           />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] font-medium text-orbit-ink-body transition-colors hover:bg-orbit-subtle"
-          >
-            <Paperclip className="h-3.5 w-3.5 text-orbit-ink-secondary" />
-            <span className="sm:hidden">Attach</span>
-            <span className="hidden sm:inline">Attach files</span>
-          </button>
 
-          <button
-            type="button"
-            data-context-button="true"
-            onClick={() => {
-              setModeMenuOpen(false);
-              setMentionQuery((prev) => (prev === null ? '' : null));
-              textareaRef.current?.focus();
-            }}
-            aria-label="Mention workspace context"
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors ${
-              mentionQuery !== null
-                ? 'bg-orbit-lavender text-orbit-lavender-text'
-                : 'text-orbit-muted hover:bg-orbit-subtle hover:text-orbit-ink'
-            }`}
-          >
-            <AtSign className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Context</span>
-          </button>
-
-          {/* Agent Mode Selector */}
-          <div ref={modeMenuRef} className="relative">
+          {/* + Context, Skills, Recent Tasks & Library Menu */}
+          <div ref={plusMenuRef} className="relative">
             <button
               type="button"
               onClick={() => {
                 setMentionQuery(null);
-                setModeMenuOpen((prev) => !prev);
+                setConnectorsMenuOpen(false);
+                setPlusSubmenu(null);
+                setPlusMenuOpen((prev) => !prev);
               }}
-              aria-expanded={modeMenuOpen}
-              aria-label="Select Orbit agent mode"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-medium text-orbit-muted transition-colors hover:bg-orbit-subtle hover:text-orbit-ink sm:px-2.5 sm:text-[12.5px]"
+              aria-expanded={plusMenuOpen}
+              aria-label="Add context, skills, or files"
+              title="Add from Drive, skills, tasks, Library, or local files"
+              className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal ${
+                plusMenuOpen
+                  ? 'border-orbit-border-strong bg-orbit-subtle text-orbit-ink'
+                  : 'border-orbit-border bg-orbit-canvas text-orbit-ink-secondary hover:border-orbit-border-strong hover:bg-orbit-subtle hover:text-orbit-ink'
+              }`}
             >
-              <Sparkles className="h-3.5 w-3.5 text-orbit-teal" />
-              <span>{MODE_LABELS[agentMode]}</span>
-              <ChevronDown className="h-3 w-3 text-orbit-muted-2" />
+              <Plus className="h-4 w-4" />
             </button>
-            {modeMenuOpen && (
-              <div className="absolute bottom-full left-0 z-30 mb-1.5 w-60 max-w-[calc(100vw-3rem)] rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl">
-                {(['agent', 'research', 'swarm', 'fast'] as AgentMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => {
-                      onAgentModeChange(mode);
-                      setModeMenuOpen(false);
-                    }}
-                    className={`flex w-full cursor-pointer flex-col rounded-lg px-3 py-2 text-left ${
-                      agentMode === mode
-                        ? 'bg-orbit-lavender text-orbit-lavender-ink'
-                        : 'text-orbit-ink-secondary hover:bg-orbit-subtle'
+
+            {plusMenuOpen && (() => {
+              const filteredMenuSkills = filterWorkspaceSkills(skills, skillsSearchQuery);
+              const driveIntegration = integrations.find((i) => i.id === 'int-google-drive');
+
+              const renderSubmenuPanel = () => {
+                if (plusSubmenu === 'skills') {
+                  return (
+                    <div className="flex flex-col">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          setPlusSubmenu(null);
+                          onOpenSkillsView?.({ openCreate: true });
+                        }}
+                        className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Plus className="h-4 w-4 text-orbit-ink-secondary" />
+                          <span>Add skills</span>
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 text-orbit-muted-2" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          setPlusSubmenu(null);
+                          onOpenSkillsView?.({ openCreate: false });
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                      >
+                        <SlidersHorizontal className="h-4 w-4 text-orbit-ink-secondary" />
+                        <span>Manage skills</span>
+                      </button>
+                      <div className="my-1 border-t border-orbit-border-subtle" />
+                      <div className="max-h-[240px] space-y-0.5 overflow-y-auto pr-0.5">
+                        {filteredMenuSkills.length > 0 ? (
+                          filteredMenuSkills.map((skill) => {
+                            const isSelected = activeSkillId === skill.id;
+                            return (
+                              <button
+                                key={skill.id}
+                                type="button"
+                                onClick={() => {
+                                  onSelectSkill?.(isSelected ? null : skill);
+                                  if (!isSelected) {
+                                    onAgentModeChange(skill.recommendedMode);
+                                    if (skill.canvasPreferred && !canvasMode && onToggleCanvasMode) {
+                                      onToggleCanvasMode();
+                                    }
+                                    onNotify('Skill active', skill.name);
+                                  }
+                                  setPlusMenuOpen(false);
+                                  setPlusSubmenu(null);
+                                }}
+                                className={`flex w-full cursor-pointer items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                                  isSelected ? 'bg-orbit-lavender-soft' : 'hover:bg-orbit-subtle'
+                                }`}
+                              >
+                                <WorkspaceSkillIcon iconKey={skill.iconKey} size="sm" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium text-orbit-ink">
+                                      <span className="truncate">{skill.name}</span>
+                                      {skill.verified && (
+                                        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-orbit-teal" />
+                                      )}
+                                    </span>
+                                    {isSelected && (
+                                      <Check className="h-3.5 w-3.5 shrink-0 text-orbit-teal" />
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 truncate text-[11.5px] text-orbit-muted">
+                                    {skill.description}
+                                  </p>
+                                </div>
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <div className="px-3 py-4 text-center text-[12px] text-orbit-muted">
+                            No matching skills
+                          </div>
+                        )}
+                      </div>
+                      <div className="mt-1 flex items-center gap-2 border-t border-orbit-border-subtle px-2 pt-2 pb-1">
+                        <Search className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2" />
+                        <input
+                          type="text"
+                          aria-label="Search skills"
+                          value={skillsSearchQuery}
+                          onChange={(e) => setSkillsSearchQuery(e.target.value)}
+                          placeholder="Search skills"
+                          className="w-full bg-transparent text-[12.5px] text-orbit-ink placeholder:text-orbit-muted-2 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (plusSubmenu === 'recent') {
+                  return (
+                    <div className="flex flex-col">
+                      <div className="max-h-[250px] space-y-0.5 overflow-y-auto">
+                        {recentTasks.length > 0 ? (
+                          recentTasks.slice(0, 8).map((task) => (
+                            <div
+                              key={task.id}
+                              className="group flex items-center justify-between gap-1 rounded-xl px-1.5 py-1 hover:bg-orbit-subtle"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onAttachFiles([task.title]);
+                                  onNotify('Added task context', task.title);
+                                  setPlusMenuOpen(false);
+                                  setPlusSubmenu(null);
+                                  textareaRef.current?.focus();
+                                }}
+                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-left"
+                              >
+                                <History className="h-3.5 w-3.5 shrink-0 text-orbit-muted" />
+                                <span className="truncate text-[12.5px] font-medium text-orbit-ink">
+                                  {task.title}
+                                </span>
+                              </button>
+                              {onSelectRecentTask && (
+                                <button
+                                  type="button"
+                                  aria-label={`Open ${task.title}`}
+                                  title={`Open "${task.title}"`}
+                                  onClick={() => {
+                                    onSelectRecentTask(task);
+                                    setPlusMenuOpen(false);
+                                    setPlusSubmenu(null);
+                                  }}
+                                  className="shrink-0 cursor-pointer rounded-lg p-1.5 text-orbit-muted-2 hover:bg-orbit-hover hover:text-orbit-ink"
+                                >
+                                  <ArrowUpRight className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))
+                        ) : (
+                          <div className="px-3 py-4 text-center text-[12px] text-orbit-muted">
+                            No recent tasks yet
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (plusSubmenu === 'library') {
+                  return (
+                    <div className="flex flex-col">
+                      <div className="max-h-[230px] space-y-0.5 overflow-y-auto">
+                        {libraryFiles.length > 0 ? (
+                          libraryFiles.slice(0, 8).map((file) => (
+                            <button
+                              key={file.id}
+                              type="button"
+                              onClick={() => {
+                                onAttachFiles([file.name]);
+                                setPlusMenuOpen(false);
+                                setPlusSubmenu(null);
+                                textareaRef.current?.focus();
+                              }}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-orbit-subtle"
+                            >
+                              <LibraryFileBadge extension={file.extension} />
+                              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-orbit-ink">
+                                {file.name}
+                              </span>
+                            </button>
+                          ))
+                        ) : (
+                          <div className="px-3 py-4 text-center text-[12px] text-orbit-muted">
+                            No files in Library
+                          </div>
+                        )}
+                      </div>
+                      <div className="mt-1 border-t border-orbit-border-subtle pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            setPlusSubmenu(null);
+                            onOpenLibrary?.();
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                        >
+                          <BookOpen className="h-4 w-4 text-orbit-ink-secondary" />
+                          <span>Open Library</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return null;
+              };
+
+              return (
+                <div className="absolute bottom-full left-0 z-30 mb-2 flex items-end gap-2">
+                  {/* Main + Menu (on mobile hides when submenu drilled in) */}
+                  <div
+                    className={`w-[240px] max-w-[calc(100vw-2rem)] rounded-2xl border border-orbit-border bg-orbit-surface p-1.5 shadow-xl ${
+                      plusSubmenu ? 'hidden sm:block' : 'block'
                     }`}
                   >
-                    <span className="text-[12.5px] font-semibold">
-                      {MODE_LABELS[mode]}
-                    </span>
-                    <span className="text-[11px] text-orbit-muted-2">
-                      {mode === 'agent'
-                        ? 'Multi-step tools, Canvas & approvals'
-                        : mode === 'research'
-                        ? 'Deep source synthesis & citations'
-                        : mode === 'swarm'
-                        ? 'Concurrent specialist sub-agent team'
-                        : 'Instant concise responses'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        setPlusSubmenu(null);
+                        if (driveIntegration?.connected) {
+                          onAttachFiles(['Google Drive']);
+                          onNotify('Added Google Drive context');
+                          textareaRef.current?.focus();
+                        } else {
+                          onConnectIntegration?.('int-google-drive');
+                        }
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                    >
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
+                        <path d="M8.5 3.5L2.5 14L5.6 19.3L11.6 8.8L8.5 3.5Z" fill="#0F9D58" />
+                        <path d="M15.5 3.5H8.5L14.5 14H21.5L15.5 3.5Z" fill="#F4B400" />
+                        <path d="M5.6 19.3H18.4L21.5 14H8.7L5.6 19.3Z" fill="#4285F4" />
+                      </svg>
+                      <span className="truncate">Add from Google Drive</span>
+                    </button>
+
+                    <div className="my-1 border-t border-orbit-border-subtle" />
+
+                    <button
+                      type="button"
+                      onMouseEnter={() => setPlusSubmenu('skills')}
+                      onClick={() => setPlusSubmenu('skills')}
+                      className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${
+                        plusSubmenu === 'skills'
+                          ? 'bg-orbit-subtle text-orbit-ink'
+                          : 'text-orbit-ink hover:bg-orbit-subtle'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Puzzle className="h-4 w-4 text-orbit-ink-secondary" />
+                        <span>Use skills</span>
+                      </span>
+                      <ChevronRight className="h-3.5 w-3.5 text-orbit-muted-2" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onMouseEnter={() => setPlusSubmenu('recent')}
+                      onClick={() => setPlusSubmenu('recent')}
+                      className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${
+                        plusSubmenu === 'recent'
+                          ? 'bg-orbit-subtle text-orbit-ink'
+                          : 'text-orbit-ink hover:bg-orbit-subtle'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <History className="h-4 w-4 text-orbit-ink-secondary" />
+                        <span>Recent tasks</span>
+                      </span>
+                      <ChevronRight className="h-3.5 w-3.5 text-orbit-muted-2" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onMouseEnter={() => setPlusSubmenu('library')}
+                      onClick={() => setPlusSubmenu('library')}
+                      className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${
+                        plusSubmenu === 'library'
+                          ? 'bg-orbit-subtle text-orbit-ink'
+                          : 'text-orbit-ink hover:bg-orbit-subtle'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <BookOpen className="h-4 w-4 text-orbit-ink-secondary" />
+                        <span>Library</span>
+                      </span>
+                      <ChevronRight className="h-3.5 w-3.5 text-orbit-muted-2" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        setPlusSubmenu(null);
+                        fileInputRef.current?.click();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                    >
+                      <Paperclip className="h-4 w-4 text-orbit-ink-secondary" />
+                      <span>Local files</span>
+                    </button>
+                  </div>
+
+                  {/* Flyout Submenu (desktop) / Drill-down Panel (mobile) */}
+                  {plusSubmenu && (
+                    <div className="w-[300px] max-w-[calc(100vw-2rem)] rounded-2xl border border-orbit-border bg-orbit-surface p-1.5 shadow-xl">
+                      <div className="mb-1 flex items-center gap-2 border-b border-orbit-border-subtle px-2 pb-1.5 sm:hidden">
+                        <button
+                          type="button"
+                          onClick={() => setPlusSubmenu(null)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[12px] font-medium text-orbit-ink hover:bg-orbit-subtle"
+                        >
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                          <span>Back</span>
+                        </button>
+                        <span className="text-[12px] font-semibold text-orbit-muted">
+                          {plusSubmenu === 'skills'
+                            ? 'Use skills'
+                            : plusSubmenu === 'recent'
+                            ? 'Recent tasks'
+                            : 'Library'}
+                        </span>
+                      </div>
+                      {renderSubmenuPanel()}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
+          {/* Plug / Connectors Quick Popover */}
+          <div ref={connectorsMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setMentionQuery(null);
+                setPlusMenuOpen(false);
+                setPlusSubmenu(null);
+                setConnectorsMenuOpen((prev) => !prev);
+              }}
+              aria-expanded={connectorsMenuOpen}
+              aria-label="Connectors"
+              title="Manage active connectors and tools"
+              className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal ${
+                connectorsMenuOpen
+                  ? 'border-orbit-border-strong bg-orbit-subtle text-orbit-ink'
+                  : 'border-orbit-border bg-orbit-canvas text-orbit-ink-secondary hover:border-orbit-border-strong hover:bg-orbit-subtle hover:text-orbit-ink'
+              }`}
+            >
+              <Plug className="h-4 w-4" />
+            </button>
+
+            {connectorsMenuOpen && (() => {
+              const filteredConnectors = integrations
+                .filter((item) => {
+                  const q = connectorSearchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    item.name.toLowerCase().includes(q) ||
+                    item.category.toLowerCase().includes(q)
+                  );
+                })
+                .sort((a, b) => {
+                  if (a.kind === 'toggle' && b.kind !== 'toggle') return -1;
+                  if (a.kind !== 'toggle' && b.kind === 'toggle') return 1;
+                  return 0;
+                });
+
+              return (
+                <div className="absolute bottom-full left-0 z-30 mb-2 w-[310px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-orbit-border bg-orbit-surface shadow-xl">
+                  <div className="flex items-center justify-between gap-2 border-b border-orbit-border-subtle px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConnectorsMenuOpen(false);
+                        onOpenIntegrations?.();
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1 py-0.5 text-[13px] font-medium text-orbit-ink hover:text-orbit-teal"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Add connectors</span>
+                    </button>
+                    <div className="flex items-center gap-1 text-[11px] font-medium text-orbit-muted tabular-nums">
+                      <span>{integrations.filter((i) => i.connected).length} active</span>
+                      <span aria-hidden="true">·</span>
+                      <span>+{integrations.length}</span>
+                    </div>
+                  </div>
+
+                  <div className="max-h-[304px] space-y-0.5 overflow-y-auto p-1.5">
+                    {filteredConnectors.length > 0 ? (
+                      filteredConnectors.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-1.5 hover:bg-orbit-subtle"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="scale-75 origin-left -mr-2.5">
+                              <IntegrationBrandIcon iconKey={item.iconKey} />
+                            </div>
+                            <span className="truncate text-[13px] font-medium text-orbit-ink">
+                              {item.name}
+                            </span>
+                          </div>
+
+                          {item.kind === 'toggle' ? (
+                            <TealSwitch
+                              checked={item.connected}
+                              onChange={() => onToggleIntegration?.(item.id)}
+                              label={`Toggle ${item.name}`}
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConnectorsMenuOpen(false);
+                                onConnectIntegration?.(item.id);
+                              }}
+                              className={`shrink-0 cursor-pointer rounded-lg px-2 py-1 text-[12px] font-medium transition-colors ${
+                                item.connected
+                                  ? 'text-orbit-teal hover:bg-orbit-teal-soft'
+                                  : 'text-orbit-muted hover:bg-orbit-hover hover:text-orbit-ink'
+                              }`}
+                            >
+                              {item.connected ? 'Connected' : 'Connect'}
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    ) : (
+                      <div className="px-3 py-4 text-center text-[12px] text-orbit-muted">
+                        No matching connectors
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 border-t border-orbit-border-subtle px-3 py-2">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2" />
+                    <input
+                      type="text"
+                      aria-label="Search connectors"
+                      value={connectorSearchQuery}
+                      onChange={(e) => setConnectorSearchQuery(e.target.value)}
+                      placeholder="Search connectors"
+                      className="w-full bg-transparent text-[12.5px] text-orbit-ink placeholder:text-orbit-muted-2 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center justify-end gap-1">
           {/* Canvas Toggle Button in initial composer before conversation header appears */}
           {!inConversation && (
             <button
               type="button"
               onClick={() => onToggleCanvasMode?.()}
               aria-pressed={canvasMode}
+              aria-label="Toggle Canvas mode"
               title={
                 canvasMode
                   ? 'Canvas mode enabled — output will generate directly in Canvas'
                   : 'Enable Canvas mode to work directly in Canvas'
               }
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-all sm:px-2.5 sm:text-[12.5px] ${
+              className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1 text-[12px] font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal ${
                 canvasMode
                   ? 'border border-orbit-purple/30 bg-orbit-lavender text-orbit-purple shadow-2xs ring-1 ring-orbit-purple/20'
                   : 'text-orbit-muted hover:bg-orbit-subtle hover:text-orbit-ink'
               }`}
             >
-              <Layers className={`h-3.5 w-3.5 ${canvasMode ? 'text-orbit-purple' : 'text-orbit-muted'}`} />
-              <span>Canvas</span>
-              {canvasMode && (
-                <span className="h-1.5 w-1.5 rounded-full bg-orbit-purple" />
-              )}
+              <Layers
+                className={`h-3.5 w-3.5 shrink-0 ${canvasMode ? 'text-orbit-purple' : 'text-orbit-muted'}`}
+              />
+              <span className="hidden sm:inline whitespace-nowrap">Canvas</span>
             </button>
           )}
-        </div>
-
-        <div className="flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={handleMicToggle}
             aria-label={isListening ? 'Stop voice listening' : 'Dictate task'}
             aria-pressed={isListening}
             title={isListening ? 'Stop listening' : 'Speak a voice command'}
-            className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border transition-colors ${
+            className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal ${
               isListening
-                ? 'border-orbit-teal bg-orbit-teal-soft text-orbit-teal ring-2 ring-orbit-teal/20'
-                : 'border-orbit-border bg-orbit-surface text-orbit-teal hover:bg-orbit-teal-surface'
+                ? 'border border-orbit-teal bg-orbit-teal-soft text-orbit-teal ring-2 ring-orbit-teal/20'
+                : 'text-orbit-muted hover:bg-orbit-subtle hover:text-orbit-ink'
             }`}
           >
             <Mic className={`h-4 w-4 ${isListening ? 'animate-pulse' : ''}`} />
@@ -944,21 +1393,19 @@ export function TasksView({
           {isRunning ? (
             <button
               type="submit"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-orbit-steer px-4 py-2 text-[13px] font-medium text-white shadow-xs transition-colors hover:bg-orbit-steer-hover"
+              className="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-orbit-steer px-3.5 py-1.5 text-[12.5px] font-medium text-white shadow-xs transition-colors hover:bg-orbit-steer-hover"
             >
-              <Send className="h-3.5 w-3.5" />
-              <span>Steer agent</span>
+              <Send className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Steer agent</span>
             </button>
           ) : (
             <button
               type="submit"
-              className="inline-flex cursor-pointer items-center justify-center rounded-full bg-orbit-cta px-5 py-2 text-[13.5px] font-medium text-orbit-cta-text shadow-xs transition-all hover:bg-orbit-cta-hover active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink focus-visible:ring-offset-2 focus-visible:ring-offset-orbit-surface"
+              aria-label={canvasMode ? (inConversation ? 'Update Canvas' : 'Create in Canvas') : 'Send'}
+              title={canvasMode ? (inConversation ? 'Update Canvas' : 'Create in Canvas') : 'Send message'}
+              className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-orbit-cta text-orbit-cta-text shadow-xs transition-all hover:bg-orbit-cta-hover active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-ink focus-visible:ring-offset-2 focus-visible:ring-offset-orbit-surface"
             >
-              {canvasMode
-                ? inConversation
-                  ? 'Update Canvas'
-                  : 'Create in Canvas'
-                : 'Send'}
+              <ArrowUp className="h-4 w-4" />
             </button>
           )}
         </div>
@@ -995,376 +1442,248 @@ export function TasksView({
       }`}
     >
       {!inConversation ? (
-        /* Initial Pristine Landing State */
-        <div className="px-4 py-6 sm:px-10 sm:py-10 lg:flex-1 lg:overflow-y-auto">
-          <div className="mx-auto max-w-[780px]">
-            <h1 className="text-[24px] font-semibold tracking-tight text-orbit-ink sm:text-[31px]">
-              What would you like to get done?
+        /* Clean Centered Empty Chat & Bottom-Anchored Composer */
+        <div className="flex min-h-0 flex-1 flex-col justify-between px-4 pb-5 pt-6 sm:px-8 sm:pb-7">
+          <div className="flex flex-1 flex-col items-center justify-center px-2 text-center">
+            <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl border border-orbit-border bg-orbit-surface shadow-xs">
+              <OrbitLogo size={26} variant={logoVariant} />
+            </div>
+            <h1 className="font-display text-[24px] font-semibold tracking-tight text-orbit-ink sm:text-[28px]">
+              What can I help with?
             </h1>
+          </div>
 
-            <div className="mt-5 sm:mt-6">{renderComposer(false)}</div>
-
-            {/* Suggested Tasks */}
-            <section aria-labelledby="suggested-tasks-heading" className="mt-7 sm:mt-8">
-              <h2
-                id="suggested-tasks-heading"
-                className="text-[15px] font-semibold text-orbit-ink"
-              >
-                Suggested tasks
-              </h2>
-
-              <div className="mt-3.5 grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-3">
-                {SUGGESTED_TASKS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setValidationError(null);
-                      onPromptChange(item.prompt);
-                      textareaRef.current?.focus();
-                    }}
-                    className="group flex cursor-pointer flex-col rounded-2xl border border-orbit-border bg-orbit-surface p-4 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-orbit-border-strong hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      {item.iconType === 'doc-teal' && (
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-orbit-teal-soft text-orbit-teal">
-                          <FileText className="h-4 w-4" />
-                        </span>
-                      )}
-                      {item.iconType === 'calendar-slate' && (
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-orbit-slate-soft text-orbit-ink-secondary">
-                          <Calendar className="h-4 w-4" />
-                        </span>
-                      )}
-                      {item.iconType === 'doc-lavender' && (
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-orbit-lavender text-orbit-purple">
-                          <FileText className="h-4 w-4" />
-                        </span>
-                      )}
-                      <span className="text-[14.5px] font-semibold text-orbit-ink">
-                        {item.title}
-                      </span>
-                    </div>
-                    <p className="mt-2.5 text-[12.5px] leading-relaxed text-orbit-muted">
-                      {item.description}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            {/* Pro Workspace Templates */}
-            <section aria-labelledby="pro-templates-heading" className="mt-8 sm:mt-10">
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between">
-                <h2
-                  id="pro-templates-heading"
-                  className="text-[15px] font-semibold text-orbit-ink"
-                >
-                  Pro workspace templates
-                </h2>
-                <span className="text-[11px] font-medium text-orbit-muted-2">
-                  One-click autonomous workflows
-                </span>
-              </div>
-
-              <div className="mt-3.5 grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-3">
-                {[
-                  {
-                    id: 'tpl-1',
-                    title: 'Deep Market Research & SWOT',
-                    description: 'Autonomous web search, benchmarking, and comparative table.',
-                    prompt: 'Conduct deep web market research on AI agent workflows, analyze competitor pricing, and create a structured comparison matrix in table format.',
-                    mode: 'research' as AgentMode,
-                    sources: ['Market research.xlsx'],
-                    requiredIntegrationId: undefined as string | undefined,
-                    requiredIntegrationName: undefined as string | undefined,
-                  },
-                  {
-                    id: 'tpl-2',
-                    title: 'Quarterly Launch Brief to Google Docs',
-                    description: 'Synthesize roadmap milestones and save a formatted brief directly to Google Docs.',
-                    prompt: 'Draft a structured Q3 launch brief summarizing key milestones, owners, and risks from Product roadmap.docx, and save it in my connected Google Docs account.',
-                    mode: 'agent' as AgentMode,
-                    sources: ['Product roadmap.docx'],
-                    requiredIntegrationId: 'int-google-docs',
-                    requiredIntegrationName: 'Google Docs',
-                  },
-                  {
-                    id: 'tpl-3',
-                    title: 'TypeScript Architecture Audit',
-                    description: 'Analyze code modules, verify type safety, and generate refactoring scripts.',
-                    prompt: 'Review the workspace code architecture, verify TypeScript type safety, and generate a robust TypeScript utility module in code artifact format.',
-                    mode: 'swarm' as AgentMode,
-                    sources: [],
-                    requiredIntegrationId: undefined as string | undefined,
-                    requiredIntegrationName: undefined as string | undefined,
-                  },
-                ].map((tpl) => {
-                  const availableSources = tpl.sources.filter((name) =>
-                    libraryFiles.some((f) => f.name.toLowerCase() === name.toLowerCase())
-                  );
-                  const requiredIntegration = tpl.requiredIntegrationId
-                    ? integrations.find((i) => i.id === tpl.requiredIntegrationId)
-                    : undefined;
-                  const integrationReady = !requiredIntegration || requiredIntegration.connected;
-
-                  return (
-                    <div
-                      key={tpl.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        setValidationError(null);
-                        onAgentModeChange(tpl.mode);
-                        if (availableSources.length > 0) {
-                          onAttachFiles(availableSources);
-                        }
-                        onRunTask(tpl.prompt, {
-                          mode: tpl.mode,
-                          sources: availableSources,
-                        });
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setValidationError(null);
-                          onAgentModeChange(tpl.mode);
-                          if (availableSources.length > 0) {
-                            onAttachFiles(availableSources);
-                          }
-                          onRunTask(tpl.prompt, {
-                            mode: tpl.mode,
-                            sources: availableSources,
-                          });
-                        }
-                      }}
-                      className="group flex cursor-pointer flex-col justify-between rounded-2xl border border-orbit-border bg-gradient-to-br from-orbit-surface to-orbit-surface-soft p-4 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-orbit-teal hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[14px] font-semibold text-orbit-ink">
-                            {tpl.title}
-                          </span>
-                          <span className="shrink-0 rounded-full bg-orbit-teal-soft px-2 py-0.5 text-[10.5px] font-semibold text-orbit-teal">
-                            Pro
-                          </span>
-                        </div>
-                        <p className="mt-2.5 text-[12px] leading-relaxed text-orbit-muted">
-                          {tpl.description}
-                        </p>
-                      </div>
-
-                      {tpl.requiredIntegrationName && (
-                        <div className="mt-3 flex items-center justify-between gap-2 border-t border-orbit-border-subtle pt-2.5">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                              integrationReady
-                                ? 'bg-orbit-teal-soft text-orbit-teal'
-                                : 'bg-orbit-pill text-orbit-muted-2'
-                            }`}
-                          >
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${
-                                integrationReady ? 'bg-orbit-teal' : 'bg-amber-500'
-                              }`}
-                            />
-                            <span>
-                              {integrationReady
-                                ? `${tpl.requiredIntegrationName} connected`
-                                : `${tpl.requiredIntegrationName} not connected`}
-                            </span>
-                          </span>
-                          {!integrationReady && (onConnectIntegration || onOpenIntegrations) && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (onConnectIntegration && tpl.requiredIntegrationId) {
-                                  onConnectIntegration(tpl.requiredIntegrationId);
-                                } else {
-                                  onOpenIntegrations?.();
-                                }
-                              }}
-                              className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold text-orbit-teal hover:bg-orbit-teal-soft"
-                            >
-                              Connect
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+          <div className="mx-auto w-full max-w-[760px] shrink-0">
+            {renderComposer(true)}
           </div>
         </div>
-      ) : (
-        /* Active Multi-Turn Workspace (Chat or Canvas) */
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Clean Conversation Header: NO "chat, trace, computer, or canvas" tabs on top */}
-          <div className="border-b border-orbit-border-soft bg-orbit-canvas px-4 py-2.5 sm:px-8 sm:py-3">
-            <div className="mx-auto flex max-w-[840px] flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <h1 className="truncate text-[14.5px] font-semibold text-orbit-ink sm:text-[15px]">
-                  {activeTask.title}
-                </h1>
-                {isRunning && (
-                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-orbit-lavender px-2.5 py-0.5 text-[11px] font-medium text-orbit-lavender-text sm:text-[11.5px]">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-orbit-purple" />
-                    <span>{isPaused ? 'Paused' : 'Running'}</span>
-                  </span>
-                )}
+      ) : (() => {
+        const effectiveLayout: WorkspaceLayoutMode =
+          workspaceLayout ?? (canvasMode ? 'split' : 'chat');
+        const setLayout = (next: WorkspaceLayoutMode) => {
+          if (onChangeWorkspaceLayout) {
+            onChangeWorkspaceLayout(next);
+          } else if (onToggleCanvasMode) {
+            const wantsCanvas = next !== 'chat';
+            if (wantsCanvas !== canvasMode) {
+              onToggleCanvasMode();
+            }
+          }
+        };
+        const isSplit = effectiveLayout === 'split';
+        const isFullCanvas = effectiveLayout === 'canvas';
+        const isChatOnly = effectiveLayout === 'chat';
+
+        const chatColumnContent = (compactComposer = true) => (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
+              <div className={isSplit ? 'mx-auto max-w-[680px]' : 'mx-auto max-w-[760px]'}>
+                <ChatThread
+                  messages={messages}
+                  artifactsById={artifactsById}
+                  activeArtifact={activeArtifact}
+                  taskTitle={activeTask.title}
+                  isPaused={isPaused}
+                  onOpenArtifact={(artifactId) => {
+                    onOpenArtifact(artifactId);
+                  }}
+                  onOpenMessageInCanvas={onOpenMessageInCanvas}
+                  onApproveAction={onApproveAction}
+                  onReviewAction={onReviewAction}
+                  onSkipAction={onSkipAction}
+                  onRegenerateMessage={onRegenerateMessage}
+                  onScheduleFromMessage={onScheduleFromTask}
+                  onClickCitation={onOpenSourceFile}
+                  onOpenIntegrations={onOpenIntegrations}
+                  onConnectIntegration={onConnectIntegration}
+                  onNotify={(t) => onNotify(t)}
+                  logoVariant={logoVariant}
+                />
+                <div ref={threadEndRef} />
               </div>
+            </div>
 
-              <div className="flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto sm:shrink-0 sm:flex-nowrap sm:gap-2">
-                {onToggleCanvasMode && (
-                  <div className="flex items-center rounded-lg border border-orbit-border bg-orbit-surface p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (canvasMode) onToggleCanvasMode();
-                      }}
-                      className={`cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                        !canvasMode
-                          ? 'bg-orbit-subtle text-orbit-ink font-semibold shadow-2xs'
-                          : 'text-orbit-muted hover:text-orbit-ink'
-                      }`}
-                    >
-                      Chat
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!canvasMode) onToggleCanvasMode();
-                      }}
-                      className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                        canvasMode
-                          ? 'bg-orbit-lavender text-orbit-purple font-semibold shadow-2xs'
-                          : 'text-orbit-muted hover:text-orbit-ink'
-                      }`}
-                    >
-                      <Layers className="h-3 w-3" />
-                      <span>Canvas</span>
-                    </button>
-                  </div>
-                )}
+            <div className="border-t border-orbit-border-soft bg-orbit-canvas px-3 py-2 sm:px-6 sm:py-3">
+              <div className={isSplit ? 'mx-auto max-w-[680px]' : 'mx-auto max-w-[760px]'}>
+                {renderComposer(compactComposer)}
+              </div>
+            </div>
+          </div>
+        );
 
-                {isRunning && (
-                  <>
+        const canvasPaneNode = (
+          <Suspense fallback={<ViewSuspenseFallback label="Loading Canvas editor..." />}>
+            <ArtifactCanvasPane
+              artifact={liveArtifact}
+              integrations={integrations}
+              isRevising={isRevisingArtifact}
+              showInlineRevision={false}
+              onUpdateArtifact={onUpdateArtifact}
+              onReviseArtifact={onReviseArtifact}
+              onSaveToLibrary={onSaveArtifactToLibrary}
+              onShareArtifact={onShareArtifact}
+              onOpenIntegrations={onOpenIntegrations}
+              onClose={() => setLayout('chat')}
+              onNotify={onNotify}
+              supabaseToken={supabaseToken}
+            />
+          </Suspense>
+        );
+
+        return (
+          /* Active Multi-Turn Workspace (Chat | Split | Canvas) */
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="border-b border-orbit-border-soft bg-orbit-canvas px-4 py-2.5 sm:px-6 sm:py-3">
+              <div
+                className={`mx-auto flex flex-wrap items-center justify-between gap-2 ${
+                  isChatOnly ? 'max-w-[840px]' : 'max-w-full'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <h1 className="truncate text-[14.5px] font-semibold text-orbit-ink sm:text-[15px]">
+                    {activeTask.title}
+                  </h1>
+                  {isRunning && (
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-orbit-teal">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isPaused ? 'bg-orbit-muted-2' : 'animate-pulse bg-orbit-teal'
+                        }`}
+                      />
+                      <span>{isPaused ? 'Paused' : 'Running'}</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto sm:shrink-0 sm:flex-nowrap sm:gap-2">
+                  {(onChangeWorkspaceLayout || onToggleCanvasMode) && (
+                    <div
+                      role="group"
+                      aria-label="Workspace layout"
+                      className="flex items-center rounded-lg border border-orbit-border bg-orbit-surface p-0.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLayout('chat')}
+                        className={`cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                          isChatOnly
+                            ? 'bg-orbit-subtle font-semibold text-orbit-ink shadow-2xs'
+                            : 'text-orbit-muted hover:text-orbit-ink'
+                        }`}
+                      >
+                        Chat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLayout('split')}
+                        className={`hidden cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors lg:inline-flex ${
+                          isSplit
+                            ? 'bg-orbit-lavender font-semibold text-orbit-purple shadow-2xs'
+                            : 'text-orbit-muted hover:text-orbit-ink'
+                        }`}
+                      >
+                        <Columns2 className="h-3 w-3" />
+                        <span>Split</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLayout('canvas')}
+                        className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                          isFullCanvas || isSplit
+                            ? isFullCanvas
+                              ? 'bg-orbit-lavender font-semibold text-orbit-purple shadow-2xs'
+                              : 'bg-orbit-lavender font-semibold text-orbit-purple shadow-2xs lg:bg-transparent lg:font-medium lg:text-orbit-muted lg:shadow-none lg:hover:text-orbit-ink'
+                            : 'text-orbit-muted hover:text-orbit-ink'
+                        }`}
+                      >
+                        <Layers className="h-3 w-3" />
+                        <span>Canvas</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {isRunning && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={onTogglePause}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle"
+                      >
+                        {isPaused ? (
+                          <>
+                            <Play className="h-3 w-3 text-orbit-teal" />
+                            <span>Resume</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="h-3 w-3" />
+                            <span>Pause</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onStopRun}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-danger hover:bg-orbit-danger-soft"
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                        <span>Stop</span>
+                      </button>
+                    </>
+                  )}
+
+                  {onShareCurrentTask && isChatOnly && (
                     <button
                       type="button"
-                      onClick={onTogglePause}
+                      onClick={onShareCurrentTask}
+                      aria-label="Share current task"
                       className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle"
                     >
-                      {isPaused ? (
-                        <>
-                          <Play className="h-3 w-3 text-orbit-teal" />
-                          <span>Resume</span>
-                        </>
-                      ) : (
-                        <>
-                          <Pause className="h-3 w-3" />
-                          <span>Pause</span>
-                        </>
-                      )}
+                      <Share2 className="h-3 w-3 text-orbit-teal" />
+                      <span>Share</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={onStopRun}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-danger hover:bg-orbit-danger-soft"
-                    >
-                      <Square className="h-3 w-3 fill-current" />
-                      <span>Stop</span>
-                    </button>
-                  </>
-                )}
+                  )}
 
-                {onShareCurrentTask && !canvasMode && (
                   <button
                     type="button"
-                    onClick={onShareCurrentTask}
-                    aria-label="Share current task"
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle"
+                    onClick={onNewChat}
+                    className="cursor-pointer rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle"
                   >
-                    <Share2 className="h-3 w-3 text-orbit-teal" />
-                    <span>Share</span>
+                    New task
                   </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={onNewChat}
-                  className="cursor-pointer rounded-lg border border-orbit-border bg-orbit-surface px-2.5 py-1 text-[12px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle"
-                >
-                  New task
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Workspace Body: Canvas Workspace OR Chat Workspace */}
-          {canvasMode ? (
-            /* Canvas Mode: Task is done directly in Canvas */
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-orbit-surface">
-              <div className="min-h-0 flex-1 overflow-hidden">
-                <Suspense fallback={<ViewSuspenseFallback label="Loading Canvas editor..." />}>
-                  <ArtifactCanvasPane
-                    artifact={liveArtifact}
-                    integrations={integrations}
-                    isRevising={isRevisingArtifact}
-                    showInlineRevision={false}
-                    onUpdateArtifact={onUpdateArtifact}
-                    onReviseArtifact={onReviseArtifact}
-                    onSaveToLibrary={onSaveArtifactToLibrary}
-                    onShareArtifact={onShareArtifact}
-                    onOpenIntegrations={onOpenIntegrations}
-                    onClose={() => onToggleCanvasMode?.()}
-                    onNotify={onNotify}
-                    supabaseToken={supabaseToken}
-                  />
-                </Suspense>
-              </div>
-
-              <div className="border-t border-orbit-border-soft bg-orbit-canvas px-3 py-2 sm:px-8 sm:py-3">
-                <div className="mx-auto max-w-[840px]">{renderComposer(true)}</div>
-              </div>
-            </div>
-          ) : (
-            /* Clean Chat Mode */
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-6">
-                <div className="mx-auto max-w-[760px]">
-                  <ChatThread
-                    messages={messages}
-                    artifactsById={artifactsById}
-                    activeArtifact={activeArtifact}
-                    taskTitle={activeTask.title}
-                    isPaused={isPaused}
-                    onOpenArtifact={(artifactId) => {
-                      onOpenArtifact(artifactId);
-                    }}
-                    onApproveAction={onApproveAction}
-                    onReviewAction={onReviewAction}
-                    onSkipAction={onSkipAction}
-                    onRegenerateMessage={onRegenerateMessage}
-                    onScheduleFromMessage={onScheduleFromTask}
-                    onClickCitation={onOpenSourceFile}
-                    onOpenIntegrations={onOpenIntegrations}
-                    onConnectIntegration={onConnectIntegration}
-                    onNotify={(t) => onNotify(t)}
-                  />
-                  <div ref={threadEndRef} />
                 </div>
               </div>
-
-              <div className="border-t border-orbit-border-soft bg-orbit-canvas px-3 py-2 sm:px-8 sm:py-4">
-                <div className="mx-auto max-w-[760px]">{renderComposer(true)}</div>
-              </div>
             </div>
-          )}
-        </div>
-      )}
+
+            {/* Workspace Body */}
+            {isSplit ? (
+              <div className="flex min-h-0 flex-1 overflow-hidden">
+                {/* Desktop Split Left: Chat & Approval Gates; Hidden on <lg where Canvas expands full */}
+                <div className="hidden min-h-0 flex-col border-r border-orbit-border-soft bg-orbit-canvas lg:flex lg:w-[46%] lg:min-w-[360px] xl:w-[44%]">
+                  {chatColumnContent(true)}
+                </div>
+
+                {/* Split Right (Desktop) / Full Canvas (Mobile/Tablet) */}
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-orbit-surface">
+                  <div className="min-h-0 flex-1 overflow-hidden">{canvasPaneNode}</div>
+                  <div className="border-t border-orbit-border-soft bg-orbit-canvas px-3 py-2 sm:px-6 sm:py-3 lg:hidden">
+                    <div className="mx-auto max-w-[840px]">{renderComposer(true)}</div>
+                  </div>
+                </div>
+              </div>
+            ) : isFullCanvas ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-orbit-surface">
+                <div className="min-h-0 flex-1 overflow-hidden">{canvasPaneNode}</div>
+                <div className="border-t border-orbit-border-soft bg-orbit-canvas px-3 py-2 sm:px-8 sm:py-3">
+                  <div className="mx-auto max-w-[840px]">{renderComposer(true)}</div>
+                </div>
+              </div>
+            ) : (
+              chatColumnContent(true)
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }
