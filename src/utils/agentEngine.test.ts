@@ -244,6 +244,17 @@ test('shouldCreateCanvasArtifact and planAgentTurn only create Canvas artifacts 
   assert.equal(casualTurn.recentTask.artifact, undefined);
   assert.ok(!casualTurn.assistantMessage.content.includes('Key Takeaways'));
 
+
+  const generalChatTurn = planAgentTurn({
+    prompt: 'Why do leaves change color in autumn?',
+    mode: 'agent',
+    attachedSources: [],
+    privacy: INITIAL_PRIVACY_SETTINGS,
+  });
+  assert.equal(generalChatTurn.assistantMessage.reasoningSteps, undefined);
+  assert.equal(generalChatTurn.assistantMessage.introNarration, undefined);
+  assert.equal(generalChatTurn.activeTask.category, 'Conversation');
+
   const agenticChatTurn = planAgentTurn({
     prompt: 'Analyze Market research.xlsx revenue highlights',
     mode: 'agent',

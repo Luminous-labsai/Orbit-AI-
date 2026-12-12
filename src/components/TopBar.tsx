@@ -3,36 +3,28 @@ import {
   Bell,
   Check,
   ChevronDown,
-  CopyPlus,
+  Coins,
   HelpCircle,
   Menu,
-  Pencil,
-  Plus,
-  X,
 } from 'lucide-react';
 import {
   OrbitView,
   ProfileSettings,
   WorkspaceNotification,
-  WorkspaceTab,
 } from '../types/orbit';
 import { getProfileInitials } from '../utils/orbitState';
+import { formatTokenCount } from '../utils/tokenSystem';
 import { LogoVariant, OrbitLogo } from './OrbitIcons';
 
 interface TopBarProps {
-  tabs: WorkspaceTab[];
-  activeTabId: string;
   activeView: OrbitView;
+  activeTitle: string;
+  tokenBalance: number;
   profile: ProfileSettings;
   notifications: WorkspaceNotification[];
   onMarkAllRead: () => void;
   onSelectNotification?: (notification: WorkspaceNotification) => void;
-  onSelectTab: (tabId: string) => void;
-  onCloseTab: (tabId: string) => void;
-  onAddTab: () => void;
-  onRenameTab?: (tabId: string, nextTitle: string) => void;
-  onDuplicateTab?: (tabId: string) => void;
-  onCloseOtherTabs?: (tabId: string) => void;
+  onOpenTokensSettings: () => void;
   onOpenCommandPalette: () => void;
   onOpenHelp: () => void;
   onOpenSettings: () => void;
@@ -45,19 +37,14 @@ interface TopBarProps {
 }
 
 export function TopBar({
-  tabs,
-  activeTabId,
   activeView,
+  activeTitle,
+  tokenBalance,
   profile,
   notifications,
   onMarkAllRead,
   onSelectNotification,
-  onSelectTab,
-  onCloseTab,
-  onAddTab,
-  onRenameTab,
-  onDuplicateTab,
-  onCloseOtherTabs,
+  onOpenTokensSettings,
   onOpenCommandPalette,
   onOpenHelp,
   onOpenSettings,
@@ -70,21 +57,16 @@ export function TopBar({
 }: TopBarProps) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [editingTabId, setEditingTabId] = useState<string | null>(null);
-  const [editingTabTitle, setEditingTabTitle] = useState('');
-  const [tabMenuState, setTabMenuState] = useState<{ tabId: string; left: number } | null>(null);
   const notificationsRef = useRef<HTMLDivElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
-  const tabMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setNotificationsOpen(false);
     setAccountMenuOpen(false);
-    setTabMenuState(null);
-  }, [activeView, activeTabId]);
+  }, [activeView, activeTitle]);
 
   useEffect(() => {
-    if (!notificationsOpen && !accountMenuOpen && !tabMenuState) return;
+    if (!notificationsOpen && !accountMenuOpen) return;
 
     const handleOutsideClick = (e: MouseEvent) => {
       if (
@@ -101,20 +83,12 @@ export function TopBar({
       ) {
         setAccountMenuOpen(false);
       }
-      if (
-        tabMenuState &&
-        tabMenuRef.current &&
-        !tabMenuRef.current.contains(e.target as Node)
-      ) {
-        setTabMenuState(null);
-      }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setNotificationsOpen(false);
         setAccountMenuOpen(false);
-        setTabMenuState(null);
       }
     };
 
@@ -124,32 +98,19 @@ export function TopBar({
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [notificationsOpen, accountMenuOpen, tabMenuState]);
-
-  const startRenameTab = (tab: WorkspaceTab) => {
-    setTabMenuState(null);
-    setEditingTabId(tab.id);
-    setEditingTabTitle(tab.title);
-  };
-
-  const commitRenameTab = (tabId: string) => {
-    const clean = editingTabTitle.trim();
-    if (clean) {
-      onRenameTab?.(tabId, clean);
-    }
-    setEditingTabId(null);
-  };
+  }, [notificationsOpen, accountMenuOpen]);
 
   const unreadCount = notifications.filter((n) => n.unread).length;
   const displayName = profile.fullName.trim() || 'Workspace member';
   const displayRole = profile.role.trim() || 'Workspace member';
   const initials = getProfileInitials(displayName);
-  const activeMenuTab = tabMenuState ? tabs.find((t) => t.id === tabMenuState.tabId) ?? null : null;
+  const isLowBalance = tokenBalance > 0 && tokenBalance < 15_000;
+  const isEmptyBalance = tokenBalance <= 0;
 
   return (
     <header className="relative z-20 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-orbit-border-soft bg-orbit-sidebar/85 px-2 sm:px-4">
-      {/* Left: Mobile Menu + Scrollable Workspace Tabs + Pinned New Tab Button */}
-      <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5">
+      {/* Left: Mobile Menu + Single Active Session Title */}
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <button
           type="button"
           onClick={onOpenMobileNav}
@@ -159,167 +120,47 @@ export function TopBar({
           <Menu className="h-4.5 w-4.5" />
         </button>
 
-        <div className="flex min-w-0 items-end gap-1 overflow-x-auto pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {tabs.map((tab) => {
-            const isActive = tab.id === activeTabId;
-            const isRenaming = editingTabId === tab.id;
-            return (
-              <div
-                key={tab.id}
-                className={`group flex h-[40px] min-w-[116px] max-w-[180px] shrink-0 items-center gap-1 overflow-hidden rounded-t-xl border border-b-0 px-2 text-[12.5px] font-medium transition-colors sm:min-w-0 sm:max-w-[210px] sm:gap-1.5 sm:px-3 sm:text-[13.5px] ${
-                  isActive
-                    ? 'border-orbit-border-soft bg-orbit-canvas text-orbit-ink shadow-[0_-1px_2px_rgba(0,0,0,0.02)]'
-                    : 'border-transparent bg-transparent text-orbit-muted-2 hover:bg-orbit-hover-soft'
-                }`}
-              >
-                {isRenaming ? (
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <OrbitLogo size={15} variant={logoVariant} />
-                    <input
-                      type="text"
-                      autoFocus
-                      aria-label="Rename tab title"
-                      value={editingTabTitle}
-                      onChange={(e) => setEditingTabTitle(e.target.value)}
-                      onBlur={() => commitRenameTab(tab.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          commitRenameTab(tab.id);
-                        } else if (e.key === 'Escape') {
-                          setEditingTabId(null);
-                        }
-                      }}
-                      className="w-24 min-w-0 flex-1 rounded border border-orbit-teal bg-orbit-surface px-1.5 py-0.5 text-[12px] text-orbit-ink focus:outline-none"
-                    />
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onSelectTab(tab.id)}
-                    onDoubleClick={() => {
-                      if (onRenameTab) startRenameTab(tab);
-                    }}
-                    title={onRenameTab ? `${tab.title} (double-click to rename)` : tab.title}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden whitespace-nowrap focus-visible:outline-none sm:gap-2"
-                  >
-                    <OrbitLogo size={16} variant={logoVariant} />
-                    <span className="truncate">{tab.title}</span>
-                  </button>
-                )}
-
-                {!isRenaming && (onRenameTab || onDuplicateTab || onCloseOtherTabs) && isActive && (
-                  <button
-                    type="button"
-                    aria-label={`Tab actions for ${tab.title}`}
-                    title="Tab options (rename, duplicate)"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      setAccountMenuOpen(false);
-                      setNotificationsOpen(false);
-                      setTabMenuState((prev) =>
-                        prev?.tabId === tab.id ? null : { tabId: tab.id, left: rect.left }
-                      );
-                    }}
-                    className="inline-flex h-9 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-orbit-muted-2 transition-colors hover:bg-orbit-hover hover:text-orbit-ink sm:h-5 sm:w-5"
-                  >
-                    <ChevronDown className="h-3 w-3" />
-                  </button>
-                )}
-
-                {tabs.length > 1 && (
-                  <button
-                    type="button"
-                    aria-label={`Close ${tab.title} tab`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCloseTab(tab.id);
-                    }}
-                    className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded text-orbit-muted-2 transition-colors hover:bg-orbit-hover hover:text-orbit-ink sm:h-5 sm:w-5"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+        <div className="flex min-w-0 items-center gap-2 px-1">
+          <OrbitLogo size={17} variant={logoVariant} />
+          <span className="truncate text-[14px] font-medium text-orbit-ink">
+            {activeTitle}
+          </span>
         </div>
-
-        <button
-          type="button"
-          onClick={onAddTab}
-          aria-label="New workspace tab"
-          title="New workspace tab"
-          className="mt-0.5 inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-orbit-ink-secondary transition-colors hover:bg-orbit-hover hover:text-orbit-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orbit-teal sm:h-7 sm:w-7"
-        >
-          <Plus className="h-4 w-4" />
-        </button>
       </div>
 
-      {tabMenuState && activeMenuTab && (
-        <div
-          ref={tabMenuRef}
-          role="menu"
-          aria-label="Workspace tab actions"
-          style={{
-            left:
-              typeof window !== 'undefined'
-                ? Math.min(Math.max(12, tabMenuState.left - 80), window.innerWidth - 196)
-                : tabMenuState.left,
-          }}
-          className="fixed top-[50px] z-40 w-44 rounded-xl border border-orbit-border bg-orbit-surface p-1 shadow-xl"
-        >
-          {onRenameTab && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => startRenameTab(activeMenuTab)}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle hover:text-orbit-ink"
-            >
-              <Pencil className="h-3.5 w-3.5 text-orbit-teal" />
-              <span>Rename tab</span>
-            </button>
-          )}
-          {onDuplicateTab && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setTabMenuState(null);
-                onDuplicateTab(activeMenuTab.id);
-              }}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle hover:text-orbit-ink"
-            >
-              <CopyPlus className="h-3.5 w-3.5 text-orbit-teal" />
-              <span>Duplicate tab</span>
-            </button>
-          )}
-          {tabs.length > 1 && onCloseOtherTabs && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setTabMenuState(null);
-                onCloseOtherTabs(activeMenuTab.id);
-              }}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle hover:text-orbit-ink"
-            >
-              <X className="h-3.5 w-3.5 text-orbit-muted" />
-              <span>Close other tabs</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Right: Consistent Utility Actions & User Avatar across all views */}
+      {/* Right: Token Balance + Utility Actions & User Avatar */}
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        <button
+          type="button"
+          onClick={onOpenTokensSettings}
+          title={`${tokenBalance.toLocaleString()} workspace tokens remaining — click to manage`}
+          aria-label={`Workspace token balance: ${tokenBalance.toLocaleString()} tokens`}
+          className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium tabular-nums transition-colors ${
+            isEmptyBalance
+              ? 'border-orbit-danger/40 bg-orbit-danger-soft text-orbit-danger hover:bg-orbit-danger/15'
+              : isLowBalance
+              ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+              : 'border-orbit-border bg-orbit-surface text-orbit-ink-secondary hover:border-orbit-border-strong hover:bg-orbit-subtle hover:text-orbit-ink'
+          }`}
+        >
+          <Coins
+            className={`h-3.5 w-3.5 shrink-0 ${
+              isEmptyBalance
+                ? 'text-orbit-danger'
+                : isLowBalance
+                ? 'text-amber-500'
+                : 'text-orbit-teal'
+            }`}
+          />
+          <span>{formatTokenCount(tokenBalance)}</span>
+          <span className="hidden text-orbit-muted sm:inline">tokens</span>
+        </button>
+
         <div className="relative" ref={notificationsRef}>
           <button
             type="button"
             onClick={() => {
               setAccountMenuOpen(false);
-              setTabMenuState(null);
               setNotificationsOpen((prev) => !prev);
             }}
             aria-label="Notifications"
@@ -400,7 +241,6 @@ export function TopBar({
             type="button"
             onClick={() => {
               setNotificationsOpen(false);
-              setTabMenuState(null);
               setAccountMenuOpen((prev) => !prev);
             }}
             aria-expanded={accountMenuOpen}
@@ -430,9 +270,22 @@ export function TopBar({
                 type="button"
                 onClick={() => {
                   setAccountMenuOpen(false);
+                  onOpenTokensSettings();
+                }}
+                className="mt-1 flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] text-orbit-ink-secondary hover:bg-orbit-subtle"
+              >
+                <span>Orbit Engine & Tokens</span>
+                <span className="text-[11px] font-medium text-orbit-teal tabular-nums">
+                  {formatTokenCount(tokenBalance)}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountMenuOpen(false);
                   onOpenSettings();
                 }}
-                className="mt-1 flex w-full cursor-pointer items-center rounded-xl px-3 py-2 text-left text-[13px] text-orbit-ink-secondary hover:bg-orbit-subtle"
+                className="flex w-full cursor-pointer items-center rounded-xl px-3 py-2 text-left text-[13px] text-orbit-ink-secondary hover:bg-orbit-subtle"
               >
                 Privacy & safety settings
               </button>
@@ -502,5 +355,3 @@ export function TopBar({
     </header>
   );
 }
-
-

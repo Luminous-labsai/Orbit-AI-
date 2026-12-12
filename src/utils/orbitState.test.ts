@@ -54,7 +54,7 @@ import {
 } from './orbitState';
 
 test('filterLibraryFiles filters by search query, extension, and sort order', () => {
-  assert.equal(filterLibraryFiles(INITIAL_LIBRARY_FILES, '', 'All').length, 4);
+  assert.equal(filterLibraryFiles(INITIAL_LIBRARY_FILES, '', 'All').length, 5);
   assert.equal(filterLibraryFiles(INITIAL_LIBRARY_FILES, 'pdf', 'All').length, 2);
   assert.equal(
     filterLibraryFiles(INITIAL_LIBRARY_FILES, 'roadmap', 'DOCX').length,
@@ -72,6 +72,7 @@ test('filterLibraryFiles filters by search query, extension, and sort order', ()
   assert.deepEqual(
     newest.map((f) => f.name),
     [
+      'Orbit Design Token Card.svg',
       'Market research.xlsx',
       'Customer interview notes.pdf',
       'Product roadmap.docx',
@@ -83,6 +84,7 @@ test('filterLibraryFiles filters by search query, extension, and sort order', ()
 test('classifyLibraryFileCategory and groupLibraryFilesByDate organize Library items cleanly', () => {
   assert.equal(classifyLibraryFileCategory(INITIAL_LIBRARY_FILES[0]), 'Text & PDF');
   assert.equal(classifyLibraryFileCategory(INITIAL_LIBRARY_FILES[3]), 'Spreadsheets');
+  assert.equal(classifyLibraryFileCategory(INITIAL_LIBRARY_FILES[4]), 'Images');
   assert.equal(
     classifyLibraryFileCategory({
       name: 'launch_teaser.mp4',

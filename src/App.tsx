@@ -28,27 +28,33 @@ import {
   AutomationRule,
   AutomationRunLogEntry,
   ChatMessage,
+  ImageAspectRatio,
   IntegrationItem,
   LibraryFile,
+  MailOrbitSettings,
   NotificationSettings,
   OrbitView,
+  PersonalizationSettings,
   PreferenceSettings,
   PrivacySettings,
   ProfileSettings,
   ReasoningStep,
   RecentTask,
+  SharedTaskLink,
   ScheduleItem,
   SettingsTab,
   SwarmSubAgent,
   TabSessionState,
   ToastItem,
   ToastVariant,
+  TokenUsageSummary,
   ToolCallItem,
   WorkspaceLayoutMode,
   WorkspaceNotification,
   WorkspaceSkill,
   WorkspaceSkillCategory,
   WorkspaceTab,
+  WorkspaceTokenState,
 } from './types/orbit';
 import {
   advanceTaskStep,
@@ -66,9 +72,7 @@ import {
   pruneExpiredWorkspaceData,
   readStoredTheme,
   renameLibraryFile,
-  renameWorkspaceTab,
   resolveInitialLaunchTabs,
-  resolveTabForRecentTask,
   resolveToastVariant,
   toggleAutomationInList,
   toggleIntegrationInList,
@@ -89,13 +93,28 @@ import {
   shouldShowTasksSkeleton,
 } from './utils/loadingState';
 import {
-  isCasualConversationPrompt,
   planAgentTurn,
   reviseArtifactContent,
   shouldCreateCanvasArtifact,
   wantsImmediateCanvasSwitch,
 } from './utils/agentEngine';
+import {
+  compressContext,
+  loadEngineSettings,
+  shouldActivateAgentPlanning,
+} from './utils/orbitEngine';
+import {
+  applyTokenDeduction,
+  computeTurnTokenUsage,
+  createInitialTokenState,
+  formatTokenCount,
+  refillTokenBalance,
+  resetTokenAllowance,
+  sanitizeTokenStateForStorage,
+} from './utils/tokenSystem';
 import { selectSwarmRoster } from './utils/swarmRoster';
+import { deriveIntroNarration } from './utils/manusTimeline';
+import { DEFAULT_MAIL_ORBIT_SETTINGS, DEFAULT_PERSONALIZATION_SETTINGS } from './utils/manusFeatures';
 import {
   buildActiveArtifactContext,
   buildConversationHistoryPayload,
@@ -105,6 +124,7 @@ import {
   buildUpdatedLiveArtifact,
   createArtifactFromMessage,
   deriveWorkspaceTabTitle,
+  ensureUniqueChatTitle,
   formatShortWorkspaceDate,
   isTruncatedPromptPattern,
   processWorkspaceTitle,
@@ -134,10 +154,18 @@ import {
 import {
   clearLibraryFilePayloads,
   deleteLibraryFilePayload,
+  hydrateArtifactWithImagePayload,
   hydrateLibraryFilesWithPayloads,
+  loadArtifactImagePayloads,
   loadLibraryFilePayloads,
+  saveArtifactImagePayloads,
   saveLibraryFilePayloads,
 } from './utils/fileBlobStore';
+import {
+  compositeDesignImageToDataUrl,
+  svgToPngDataUrl,
+} from './utils/canvasDesign';
+import type { ImageEditSubmitPayload } from './components/DesignCanvasView';
 import {
   createWorkspaceBackup,
   downloadJsonFile,
@@ -230,7 +258,7 @@ export default function App() {
     const defaultView =
       initialSnapshot?.preferenceSettings?.defaultView ??
       INITIAL_PREFERENCE_SETTINGS.defaultView;
-    return resolveInitialLaunchTabs(rawTabs, savedSessions, defaultView).map((t) => {
+    const resolved = resolveInitialLaunchTabs(rawTabs, savedSessions, defaultView).map((t) => {
       if (t.customTitle || t.view !== 'tasks') return t;
       const sess = savedSessions[t.id];
       const fallbackPrompt =
@@ -243,6 +271,12 @@ export default function App() {
       }
       return t;
     });
+    const preferred =
+      (initialSnapshot?.activeTabId &&
+        resolved.find((t) => t.id === initialSnapshot.activeTabId)) ||
+      resolved[0] ||
+      INITIAL_TABS[0];
+    return [preferred];
   });
   const [activeTabId, setActiveTabId] = useState<string>(() => {
     const baseTabs =
@@ -258,6 +292,12 @@ export default function App() {
     return baseTabs[0].id;
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [tokenState, setTokenState] = useState<WorkspaceTokenState>(
+    () => sanitizeTokenStateForStorage(initialSnapshot?.tokenState) ?? createInitialTokenState()
+  );
+  const tokenStateRef = useRef(tokenState);
+  tokenStateRef.current = tokenState;
 
   // Per-tab isolated sessions (Multi-turn Chat, Artifacts, Prompts & Inspector state)
   const [sessionsByTabId, setSessionsByTabId] = useState<
@@ -436,6 +476,20 @@ export default function App() {
     ...INITIAL_NOTIFICATION_SETTINGS,
     ...(initialSnapshot?.notificationSettings ?? {}),
   }));
+  const [personalizationSettings, setPersonalizationSettings] = useState<PersonalizationSettings>(() => ({
+    ...DEFAULT_PERSONALIZATION_SETTINGS,
+    ...(initialSnapshot?.personalizationSettings ?? {}),
+  }));
+  const [mailOrbitSettings, setMailOrbitSettings] = useState<MailOrbitSettings>(() => ({
+    ...DEFAULT_MAIL_ORBIT_SETTINGS,
+    ...(initialSnapshot?.mailOrbitSettings ?? {}),
+  }));
+  const [sharedTaskLinks, setSharedTaskLinks] = useState<SharedTaskLink[]>(() =>
+    initialSnapshot?.sharedTaskLinks && initialSnapshot.sharedTaskLinks.length > 0
+      ? initialSnapshot.sharedTaskLinks
+      : []
+  );
+
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
@@ -507,6 +561,22 @@ export default function App() {
   );
   const recentTasksRef = useRef(recentTasks);
   recentTasksRef.current = recentTasks;
+
+  const archivedTasks = recentTasks.filter((t) => t.archived);
+  const handleRestoreArchivedTask = (taskId: string) => {
+    setRecentTasks((prev) =>
+      prev.map((t) => (t.id === taskId ? { ...t, archived: false } : t))
+    );
+    pushToast('Task restored', 'Moved back to recent tasks');
+  };
+  const handleDeleteArchivedTask = (taskId: string) => {
+    setRecentTasks((prev) => prev.filter((t) => t.id !== taskId));
+    pushToast('Task deleted', 'Permanently removed from workspace');
+  };
+  const handleRevokeSharedLink = (linkId: string) => {
+    setSharedTaskLinks((prev) => prev.filter((l) => l.id !== linkId));
+    pushToast('Link revoked', 'Shared task link has been disabled');
+  };
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const activeView: OrbitView = activeTab.view;
@@ -787,6 +857,7 @@ export default function App() {
         preferenceSettings,
         notificationSettings,
         hasCompletedOnboarding,
+        tokenState,
       });
       saveWorkspaceToStorage(snapshot);
     }, 300);
@@ -812,6 +883,7 @@ export default function App() {
     preferenceSettings,
     notificationSettings,
     hasCompletedOnboarding,
+    tokenState,
   ]);
 
   const syncComposioFromServer = async (probe = false, notifyOnMissing = false) => {
@@ -980,6 +1052,7 @@ export default function App() {
     tabs?: WorkspaceTab[];
     activeTabId?: string;
     sessionsByTabId?: Record<string, TabSessionState>;
+    tokenState?: WorkspaceTokenState;
   };
 
   const buildWorkspaceSnapshot = (overrides?: WorkspaceSnapshotOverrides) => {
@@ -996,6 +1069,7 @@ export default function App() {
     const effTabs = overrides?.tabs ?? tabsRef.current;
     const effActiveTabId = overrides?.activeTabId ?? activeTabIdRef.current;
     const effSessions = overrides?.sessionsByTabId ?? sessionsRef.current;
+    const effTokenState = overrides?.tokenState ?? tokenStateRef.current;
 
     return {
       recentTasks: effTasks,
@@ -1009,8 +1083,9 @@ export default function App() {
       })),
       notifications: effNotifFeed.slice(0, 50),
       runHistory: effRunHistory.slice(0, 50),
+      tokenState: effTokenState,
       tabsState: {
-        tabs: effTabs.slice(0, 20),
+        tabs: effTabs.slice(0, 1),
         activeTabId: effActiveTabId,
         sessionsByTabId: sanitizeSessionsForStorage(
           effSessions,
@@ -1116,6 +1191,7 @@ export default function App() {
       preferenceSettings: effPreferences,
       notificationSettings: effNotifications,
       hasCompletedOnboarding: hasCompletedOnboardingRef.current,
+      tokenState: overrides?.tokenState ?? tokenStateRef.current,
     });
     saveWorkspaceToStorage(localSnap);
 
@@ -1146,6 +1222,7 @@ export default function App() {
           integrations?: Array<{ id: string; connected: boolean; lastSynced?: string }>;
           notifications?: WorkspaceNotification[];
           runHistory?: AutomationRunLogEntry[];
+          tokenState?: WorkspaceTokenState;
           tabsState?: {
             tabs?: WorkspaceTab[];
             activeTabId?: string;
@@ -1219,6 +1296,12 @@ export default function App() {
             })
           );
         }
+        if (data.state.tokenState) {
+          const validTokenState = sanitizeTokenStateForStorage(data.state.tokenState);
+          if (validTokenState) {
+            setTokenState(validTokenState);
+          }
+        }
         const hasActiveLocalStream = Object.values(sessionsRef.current).some((s) =>
           s.messages.some((m) => m.isStreaming)
         );
@@ -1229,18 +1312,18 @@ export default function App() {
                   Boolean(t && typeof t.id === 'string' && typeof t.view === 'string')
               )
             : [];
-          if (cloudTabs.length > 0) {
-            setTabs(cloudTabs);
-            const cloudActive = data.state.tabsState.activeTabId;
-            if (cloudActive && cloudTabs.some((t) => t.id === cloudActive)) {
-              setActiveTabId(cloudActive);
-            } else {
-              setActiveTabId(cloudTabs[0].id);
-            }
+          const cloudActive = data.state.tabsState.activeTabId;
+          const singleCloudTab =
+            (cloudActive && cloudTabs.find((t) => t.id === cloudActive)) ||
+            cloudTabs[0] ||
+            null;
+          if (singleCloudTab) {
+            setTabs([singleCloudTab]);
+            setActiveTabId(singleCloudTab.id);
           }
           const cloudSessions = data.state.tabsState.sessionsByTabId;
           if (cloudSessions && typeof cloudSessions === 'object') {
-            const targetTabs = cloudTabs.length > 0 ? cloudTabs : tabs;
+            const targetTabs = singleCloudTab ? [singleCloudTab] : tabs.slice(0, 1);
             const normalizedSessions: Record<string, TabSessionState> = {};
             for (const [tid, sess] of Object.entries(cloudSessions)) {
               if (sess && typeof sess === 'object') {
@@ -1365,6 +1448,51 @@ export default function App() {
       }
     });
 
+    void loadArtifactImagePayloads().then((imgPayloads) => {
+      if (cancelled || Object.keys(imgPayloads).length === 0) return;
+      const prevSessions = sessionsRef.current;
+      const nextSessions: Record<string, TabSessionState> = {};
+      let sessionChanged = false;
+      for (const [tid, sess] of Object.entries(prevSessions)) {
+        const hydratedActive =
+          hydrateArtifactWithImagePayload(sess.activeArtifact, imgPayloads) ?? null;
+        const nextById: Record<string, ArtifactItem> = {};
+        let tabMapChanged = false;
+        for (const [aid, art] of Object.entries(sess.artifactsById)) {
+          const h = hydrateArtifactWithImagePayload(art, imgPayloads) ?? art;
+          if (h !== art) tabMapChanged = true;
+          nextById[aid] = h;
+        }
+        if (hydratedActive !== sess.activeArtifact || tabMapChanged) {
+          sessionChanged = true;
+          nextSessions[tid] = {
+            ...sess,
+            activeArtifact: hydratedActive,
+            artifactsById: nextById,
+          };
+        } else {
+          nextSessions[tid] = sess;
+        }
+      }
+      if (sessionChanged) {
+        sessionsRef.current = nextSessions;
+        setSessionsByTabId(nextSessions);
+      }
+      setRecentTasks((prev) => {
+        let dirty = false;
+        const next = prev.map((rt) => {
+          if (!rt.artifact) return rt;
+          const h = hydrateArtifactWithImagePayload(rt.artifact, imgPayloads);
+          if (h && h !== rt.artifact) {
+            dirty = true;
+            return { ...rt, artifact: h };
+          }
+          return rt;
+        });
+        return dirty ? next : prev;
+      });
+    });
+
     void Promise.allSettled([
       syncComposioFromServer(false, false),
       syncIntegrationsStatus(),
@@ -1428,6 +1556,7 @@ export default function App() {
     profileSettings,
     preferenceSettings,
     notificationSettings,
+    tokenState,
   ]);
 
   // Flush local & cloud workspace changes cleanly on fast reload / navigation
@@ -1450,6 +1579,7 @@ export default function App() {
         preferenceSettings: preferenceSettingsRef.current,
         notificationSettings: notificationSettingsRef.current,
         hasCompletedOnboarding: hasCompletedOnboardingRef.current,
+        tokenState: tokenStateRef.current,
       });
       saveWorkspaceToStorage(persisted);
 
@@ -1516,9 +1646,31 @@ export default function App() {
     sources: string[],
     appendUserMessage = true,
     replaceMessageId?: string,
-    options?: { freshSession?: boolean; tabId?: string; skill?: WorkspaceSkill | null }
+    options?: {
+      freshSession?: boolean;
+      tabId?: string;
+      skill?: WorkspaceSkill | null;
+      preferredAspectRatio?: ImageAspectRatio;
+      preferredTitle?: string;
+    }
   ) => {
     const targetTabId = options?.tabId ?? activeTabId;
+    const engineSettings = loadEngineSettings();
+
+    if (
+      tokenStateRef.current.balance <= 0 &&
+      engineSettings.routingPreference !== 'prefer_local'
+    ) {
+      pushToast(
+        'Workspace tokens depleted',
+        'Top up tokens in Settings → Orbit Engine & Tokens',
+        'warning'
+      );
+      setSettingsTab('engine');
+      navigateToView('settings', targetTabId);
+      return;
+    }
+
     clearTabTimers(targetTabId);
     abortByTabRef.current[targetTabId]?.abort();
     const abortController = new AbortController();
@@ -1583,6 +1735,13 @@ export default function App() {
       ? buildRecentTaskHistoryContext(recentTasks, existingTaskId)
       : undefined;
 
+    const connectedAppNames = integrations.filter((i) => i.connected).map((i) => i.name);
+    const mentionsConnectedWorkspaceApp =
+      connectedAppNames.length > 0 &&
+      /\b(slack|gmail|email|google\s*(?:drive|docs?|calendar)|notion|github|linear|jira|hubspot|composio)\b/i.test(
+        promptText
+      );
+
     const planned = planAgentTurn({
       prompt: promptText,
       mode: tabSnap.agentMode,
@@ -1591,6 +1750,7 @@ export default function App() {
       existingArtifact: effectiveExistingArtifact,
       responseTone,
       canvasMode: wantsCanvas,
+      routingPreference: engineSettings.routingPreference,
     });
 
     const userMsg: ChatMessage = {
@@ -1602,22 +1762,35 @@ export default function App() {
     };
 
     const geminiActive = integrationsStatus?.geminiConfigured !== false;
-    const isCasualChat =
-      isCasualConversationPrompt(promptText) &&
-      resolvedSources.length === 0 &&
-      !wantsCanvas &&
-      tabSnap.agentMode !== 'swarm' &&
-      tabSnap.agentMode !== 'research';
+    const planningDecision = shouldActivateAgentPlanning({
+      prompt: promptText,
+      mode: tabSnap.agentMode,
+      attachedFilesCount: resolvedSources.length,
+      canvasRequested: wantsCanvas,
+      hasActiveArtifact: Boolean(effectiveExistingArtifact),
+      hasLiveAppContext: mentionsConnectedWorkspaceApp,
+      routingPreference: engineSettings.routingPreference,
+    });
+    const isCasualChat = !planningDecision.shouldPlan;
 
     const initialLiveSwarm =
       geminiActive && tabSnap.agentMode === 'swarm'
         ? selectSwarmRoster(promptText)
         : planned.assistantMessage.swarmAgents;
 
+    const initialIntroNarration = deriveIntroNarration({
+      prompt: promptText,
+      mode: tabSnap.agentMode,
+      attachedSources: resolvedSources,
+      canvasMode: wantsCanvas,
+      isCasual: isCasualChat,
+    });
+
     const streamingMsg: ChatMessage = {
       ...planned.assistantMessage,
       content: '',
       isStreaming: true,
+      introNarration: initialIntroNarration,
       toolCalls: geminiActive ? [] : planned.assistantMessage.toolCalls,
       thinkingSeconds: geminiActive
         ? undefined
@@ -1632,9 +1805,17 @@ export default function App() {
           : [
               {
                 id: 'rs-init',
-                label: 'Connecting to Gemini',
-                detail: 'Preparing prompt and workspace context',
+                label: 'Planning & workspace context',
+                detail: 'Analyzing request and preparing execution plan',
                 status: 'running',
+                subSteps: [
+                  {
+                    id: 'sub-init-1',
+                    text: 'Breaking request into execution steps and loading workspace context',
+                    toolLabel: 'Creating plan & loading context',
+                    toolKind: 'editor',
+                  },
+                ],
               },
             ]
         : planned.assistantMessage.reasoningSteps,
@@ -1642,13 +1823,29 @@ export default function App() {
       approval: geminiActive ? undefined : planned.assistantMessage.approval,
     };
 
-    const isFollowUpTurn = !freshSession && baseMessages.length > 0 && !replaceMessageId;
-    const establishedTitle =
-      isFollowUpTurn &&
-      tabSnap.activeTask.title &&
-      tabSnap.activeTask.title !== 'Orbit agent ready'
-        ? tabSnap.activeTask.title
-        : planned.activeTask.title;
+    const conversationTaskId = existingTaskId ?? planned.recentTask.id;
+    const existingTaskRecord = existingTaskId
+      ? recentTasksRef.current.find((t) => t.id === existingTaskId)
+      : undefined;
+    const existingNamedTitle = !freshSession
+      ? existingTaskRecord?.title?.trim() ||
+        (tabSnap.activeTask.title &&
+        tabSnap.activeTask.title !== 'Orbit agent ready' &&
+        (baseMessages.length > 0 || Boolean(replaceMessageId))
+          ? tabSnap.activeTask.title.trim()
+          : '')
+      : '';
+    const needsTitleGeneration =
+      freshSession || baseMessages.length === 0 || !existingNamedTitle;
+
+    const establishedTitle = existingNamedTitle
+      ? existingNamedTitle
+      : ensureUniqueChatTitle(
+          options?.preferredTitle || planned.activeTask.title,
+          recentTasksRef.current,
+          conversationTaskId,
+          promptText
+        );
 
     const initialActiveTask: ActiveWorkspaceTask = geminiActive
       ? {
@@ -1664,20 +1861,30 @@ export default function App() {
           title: establishedTitle,
         };
 
+    const requestedAspectRatio: ImageAspectRatio =
+      options?.preferredAspectRatio ??
+      effectiveExistingArtifact?.aspectRatio ??
+      planned.artifact?.aspectRatio ??
+      '1:1';
+
     const initialArtifact: ArtifactItem | null = planned.artifact
       ? geminiActive
         ? {
-            id: planned.artifact.id,
-            title: planned.artifact.title,
+            id:
+              planned.artifact.kind === 'image' && effectiveExistingArtifact?.kind === 'image'
+                ? effectiveExistingArtifact.id
+                : planned.artifact.id,
+            title: options?.preferredTitle || planned.artifact.title,
             kind: planned.artifact.kind,
             version: planned.artifact.version,
-            updatedAt: 'Generating...',
-            content: '',
+            aspectRatio:
+              planned.artifact.kind === 'image' ? requestedAspectRatio : planned.artifact.aspectRatio,
+            updatedAt:
+              planned.artifact.kind === 'image' ? 'Generating in Design View...' : 'Generating...',
+            content: planned.artifact.kind === 'image' ? planned.artifact.content : '',
           }
         : planned.artifact
       : null;
-
-    const conversationTaskId = existingTaskId ?? planned.recentTask.id;
 
     updateTabSession(targetTabId, (prev) => {
       const startingPrev = freshSession ? [] : prev.messages;
@@ -1743,6 +1950,7 @@ export default function App() {
         {
           ...planned.recentTask,
           id: conversationTaskId,
+          title: establishedTitle,
           mode: tabSnap.agentMode,
           outputSummary: geminiActive
             ? isCasualChat
@@ -1768,13 +1976,57 @@ export default function App() {
     let hasLiveTextDeltas = false;
     let liveTextBuffer = '';
     let streamAbortedWithError = false;
+    let serverTokenUsage: TokenUsageSummary | null = null;
+    let serverUsedModel: string | undefined;
+    let tokensDeductedForTurn = false;
     const webSearchEnabled =
       integrations.find((i) => i.id === 'int-web-search')?.connected ?? true;
+
+    const commitTurnTokenUsage = (finalResponseText: string, finalTitle: string) => {
+      if (tokensDeductedForTurn) return;
+      tokensDeductedForTurn = true;
+      const compressionSavings = engineSettings.bandwidthSaverMode
+        ? compressContext(
+            [...historyPayload, { role: 'user', content: promptText }],
+            { bandwidthSaverActive: true }
+          ).metrics.tokensSaved
+        : 0;
+      const usage =
+        serverTokenUsage ??
+        computeTurnTokenUsage({
+          prompt: promptText,
+          responseText: finalResponseText,
+          historyChars: historyPayload.reduce((acc, m) => acc + m.content.length, 0),
+          attachedSourcesCount: resolvedSources.length,
+          modelId: serverUsedModel,
+          savedTokens: compressionSavings,
+          isOffline: !geminiActive,
+          isLocalOllama: engineSettings.routingPreference === 'prefer_local',
+        });
+
+      updateTabSession(targetTabId, (prev) => ({
+        ...prev,
+        messages: prev.messages.map((m) =>
+          m.id === streamingMsg.id ? { ...m, tokenUsage: usage } : m
+        ),
+      }));
+
+      setTokenState((prev) =>
+        applyTokenDeduction(prev, {
+          usage,
+          taskId: conversationTaskId,
+          taskTitle: finalTitle,
+          mode: tabSnap.agentMode,
+        })
+      );
+    };
 
     const finalizeCompletedRun = (finalResponseText: string) => {
       setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
       const finishedTitle =
-        sessionsRef.current[targetTabId]?.activeTask?.title || planned.activeTask.title;
+        sessionsRef.current[targetTabId]?.activeTask?.title || establishedTitle;
+      commitTurnTokenUsage(finalResponseText, finishedTitle);
+
       pushNotification(`Completed "${finishedTitle}"`, {
         targetView: 'tasks',
         targetTaskId: conversationTaskId,
@@ -1853,27 +2105,66 @@ export default function App() {
       streamAbortedWithError = true;
       clearTabTimers(targetTabId);
       const errMsg = `Orbit could not reach Gemini: ${errorText}`;
-      updateTabSession(targetTabId, (prev) => ({
-        ...prev,
-        messages: prev.messages.map((m) =>
-          m.id === streamingMsg.id
+      updateTabSession(targetTabId, (prev) => {
+        const failedArtifact =
+          initialArtifact && prev.activeArtifact?.id === initialArtifact.id
             ? {
-                ...m,
+                ...prev.activeArtifact,
+                updatedAt: 'Generation failed',
                 content: errMsg,
-                isStreaming: false,
-                approval: undefined,
-                reasoningSteps: (m.reasoningSteps ?? []).map((s) =>
-                  s.status === 'running' ? { ...s, status: 'failed' as const } : s
-                ),
-                swarmAgents: m.swarmAgents?.map((a) =>
-                  a.status === 'working'
-                    ? { ...a, status: 'failed' as const, progressPercent: 100 }
-                    : a
-                ),
               }
-            : m
-        ),
-      }));
+            : prev.activeArtifact && /generating/i.test(prev.activeArtifact.updatedAt || '')
+            ? {
+                ...prev.activeArtifact,
+                updatedAt: 'Generation failed',
+                content: prev.activeArtifact.imageUrl ? prev.activeArtifact.content : errMsg,
+              }
+            : prev.activeArtifact;
+
+        return {
+          ...prev,
+          messages: prev.messages.map((m) =>
+            m.id === streamingMsg.id
+              ? {
+                  ...m,
+                  content: errMsg,
+                  isStreaming: false,
+                  approval: undefined,
+                  reasoningSteps: (m.reasoningSteps ?? []).map((s) =>
+                    s.status === 'running' ? { ...s, status: 'failed' as const } : s
+                  ),
+                  swarmAgents: m.swarmAgents?.map((a) =>
+                    a.status === 'working'
+                      ? { ...a, status: 'failed' as const, progressPercent: 100 }
+                      : a
+                  ),
+                }
+              : m
+          ),
+          activeTask: {
+            ...prev.activeTask,
+            steps: prev.activeTask.steps.map((st) =>
+              st.status === 'active' ? { ...st, status: 'failed' as const } : st
+            ),
+          },
+          activeArtifact: failedArtifact,
+          ...(failedArtifact
+            ? {
+                artifactsById: {
+                  ...prev.artifactsById,
+                  [failedArtifact.id]: failedArtifact,
+                },
+              }
+            : {}),
+        };
+      });
+      setRecentTasks((prev) =>
+        prev.map((item) =>
+          item.id === conversationTaskId
+            ? { ...item, status: 'Blocked', outputSummary: errMsg }
+            : item
+        )
+      );
       setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
       pushToast('Agent run error', errorText.slice(0, 140), 'error');
     };
@@ -1889,9 +2180,14 @@ export default function App() {
       thoughtProcess?: string;
       thinkingSeconds?: number;
       approval?: ChatMessage['approval'];
+      usedModel?: string;
+      suggestedTitle?: string;
+      tokenUsage?: TokenUsageSummary;
     }) => {
       if (!liveData.content) return;
       liveSwapped = true;
+      serverTokenUsage = liveData.tokenUsage ?? null;
+      serverUsedModel = liveData.usedModel;
       const liveText = liveData.content;
       targetWords = liveText.split(' ');
       const updatedArtifact =
@@ -1920,6 +2216,23 @@ export default function App() {
       const liveReasoningSteps = Array.isArray(liveData.reasoningSteps)
         ? liveData.reasoningSteps
         : undefined;
+
+      const resolvedUniqueTitle =
+        needsTitleGeneration && liveData.suggestedTitle?.trim()
+          ? ensureUniqueChatTitle(
+              liveData.suggestedTitle,
+              recentTasksRef.current,
+              conversationTaskId,
+              promptText
+            )
+          : needsTitleGeneration && updatedArtifact
+          ? ensureUniqueChatTitle(
+              updatedArtifact.title,
+              recentTasksRef.current,
+              conversationTaskId,
+              promptText
+            )
+          : undefined;
 
       const finishImmediately = hasLiveTextDeltas;
 
@@ -1954,9 +2267,12 @@ export default function App() {
           {
             ...prev.activeTask,
             title:
-              isFollowUpTurn &&
-              prev.activeTask.title &&
-              prev.activeTask.title !== 'Orbit agent ready'
+              resolvedUniqueTitle
+                ? resolvedUniqueTitle
+                : existingNamedTitle
+                ? existingNamedTitle
+                : prev.activeTask.title &&
+                  prev.activeTask.title !== 'Orbit agent ready'
                 ? prev.activeTask.title
                 : updatedArtifact
                 ? updatedArtifact.title
@@ -1993,6 +2309,25 @@ export default function App() {
             }
           : {}),
       }));
+
+      if (resolvedUniqueTitle) {
+        const nextShortTitle = deriveWorkspaceTabTitle(resolvedUniqueTitle, promptText);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === targetTabId && t.view === 'tasks' && !t.customTitle
+              ? { ...t, title: nextShortTitle }
+              : t
+          )
+        );
+        setRecentTasks((prev) =>
+          prev.map((item) =>
+            item.id === conversationTaskId
+              ? { ...item, title: resolvedUniqueTitle }
+              : item
+          )
+        );
+      }
+
       clearTabTimers(targetTabId);
       if (finishImmediately) {
         finalizeCompletedRun(liveText.trim());
@@ -2000,6 +2335,226 @@ export default function App() {
         beginStreaming();
       }
     };
+
+    const isDesignImageTurn = planned.artifact?.kind === 'image';
+
+    if (geminiActive && isDesignImageTurn) {
+      stepTimersByTabRef.current[targetTabId] = [];
+      updateTabSession(targetTabId, (prev) => ({
+        ...prev,
+        canvasMode: true,
+        workspaceLayout: prev.workspaceLayout === 'canvas' ? 'canvas' : 'split',
+        rightPaneMode: 'artifact',
+        messages: prev.messages.map((m) =>
+          m.id === streamingMsg.id
+            ? {
+                ...m,
+                reasoningSteps: [
+                  {
+                    id: 'rs-design-1',
+                    label: 'Design View · Generating artwork',
+                    detail: `Composing ${requestedAspectRatio} vector & raster design in Canvas`,
+                    status: 'running',
+                    subSteps: [
+                      {
+                        id: 'sub-design-1',
+                        text:
+                          effectiveExistingArtifact?.kind === 'image'
+                            ? 'Applying spatial edits to active Design View canvas'
+                            : 'Rendering structured design layers in Gemini Design View',
+                        toolLabel: 'Design View · Generating artwork',
+                        toolKind: 'image',
+                      },
+                    ],
+                  },
+                ],
+              }
+            : m
+        ),
+      }));
+
+      try {
+        const isEditOnExistingImage = Boolean(
+          effectiveExistingArtifact?.kind === 'image' &&
+            (effectiveExistingArtifact.imageUrl || effectiveExistingArtifact.svgContent)
+        );
+        const refImgDoc = attachedDocuments.find(
+          (doc) => doc.mimeType?.startsWith('image/') && doc.base64Data
+        );
+        const referenceImageDataUrl = refImgDoc
+          ? `data:${refImgDoc.mimeType};base64,${refImgDoc.base64Data}`
+          : undefined;
+
+        const endpoint = isEditOnExistingImage ? '/api/image/edit' : '/api/image/generate';
+        const requestBody = isEditOnExistingImage
+          ? {
+              prompt: options?.skill
+                ? composePromptWithActiveSkill(promptText, options.skill)
+                : promptText,
+              aspectRatio: requestedAspectRatio,
+              primaryImageDataUrl: effectiveExistingArtifact?.imageUrl,
+              currentSvgContent: effectiveExistingArtifact?.svgContent,
+              secondaryImageDataUrl: referenceImageDataUrl,
+              marks: effectiveExistingArtifact?.marks,
+              title: effectiveExistingArtifact?.title,
+            }
+          : {
+              prompt: options?.skill
+                ? composePromptWithActiveSkill(promptText, options.skill)
+                : promptText,
+              aspectRatio: requestedAspectRatio,
+              referenceImageDataUrl,
+            };
+
+        const imgRes = await fetch(endpoint, {
+          method: 'POST',
+          signal: abortController.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(supabaseToken ? { Authorization: `Bearer ${supabaseToken}` } : {}),
+          },
+          body: JSON.stringify(requestBody),
+        });
+
+        if (abortController.signal.aborted) return;
+
+        const imgData = (await imgRes.json().catch(() => null)) as {
+          ok?: boolean;
+          title?: string;
+          caption?: string;
+          svgContent?: string;
+          usedModel?: string;
+          tokenUsage?: TokenUsageSummary;
+          error?: string;
+        } | null;
+
+        if (!imgRes.ok || !imgData?.ok || !imgData.svgContent) {
+          failRun(imgData?.error || `Design View returned HTTP ${imgRes.status}`);
+          return;
+        }
+
+        const pngDataUrl = await svgToPngDataUrl(imgData.svgContent, requestedAspectRatio, 1);
+        if (abortController.signal.aborted) return;
+
+        const resolvedImageTitle = ensureUniqueChatTitle(
+          options?.preferredTitle || imgData.title || establishedTitle,
+          recentTasksRef.current,
+          conversationTaskId,
+          promptText
+        );
+        const captionText =
+          imgData.caption?.trim() ||
+          `Generated **${resolvedImageTitle}** (${requestedAspectRatio}) in **Design View**. You can drop numbered **Mark** pins, paint **Mask** regions, add **Text** overlays, upscale to **2K/4K**, or remove the background directly on Canvas.`;
+
+        const nextArtifactBase: ArtifactItem = {
+          id: isEditOnExistingImage && effectiveExistingArtifact
+            ? effectiveExistingArtifact.id
+            : planned.artifact!.id,
+          title: resolvedImageTitle,
+          kind: 'image',
+          version: (effectiveExistingArtifact?.version ?? 0) + 1,
+          updatedAt: 'Generated in Design View',
+          content: captionText,
+          imageUrl: pngDataUrl,
+          mimeType: 'image/png',
+          aspectRatio: requestedAspectRatio,
+          imageSize: '1K',
+          imageModel: imgData.usedModel,
+          svgContent: imgData.svgContent,
+          marks: isEditOnExistingImage ? effectiveExistingArtifact?.marks : undefined,
+          textLayers: isEditOnExistingImage ? effectiveExistingArtifact?.textLayers : undefined,
+        };
+        const finishedImageArtifact = recordArtifactVersionSnapshot(
+          effectiveExistingArtifact,
+          nextArtifactBase
+        );
+        void saveArtifactImagePayloads([finishedImageArtifact]);
+
+        serverTokenUsage = imgData.tokenUsage ?? null;
+        serverUsedModel = imgData.usedModel;
+
+        const completedSteps: ReasoningStep[] = [
+          {
+            id: 'rs-design-1',
+            label: 'Design View · Generating artwork',
+            detail: `Rendered ${requestedAspectRatio} layered design`,
+            status: 'completed',
+            subSteps: [
+              {
+                id: 'sub-design-1',
+                text: `Generated vector & raster artwork (${requestedAspectRatio})`,
+                toolLabel: 'Design View · Generating artwork',
+                toolKind: 'image',
+              },
+            ],
+          },
+        ];
+
+        updateTabSession(targetTabId, (prev) => ({
+          ...prev,
+          sessionDirty: true,
+          messages: prev.messages.map((m) =>
+            m.id === streamingMsg.id
+              ? {
+                  ...m,
+                  content: captionText,
+                  isStreaming: false,
+                  artifactId: finishedImageArtifact.id,
+                  reasoningSteps: completedSteps,
+                }
+              : m
+          ),
+          activeTask: advanceTaskStep(
+            {
+              ...prev.activeTask,
+              title: resolvedImageTitle,
+              sourcesCount: resolvedSources.length,
+              outputSummary: captionText,
+            },
+            3
+          ),
+          artifactsById: {
+            ...prev.artifactsById,
+            [finishedImageArtifact.id]: finishedImageArtifact,
+          },
+          activeArtifact: finishedImageArtifact,
+          canvasMode: true,
+          workspaceLayout:
+            prev.workspaceLayout === 'canvas' ? ('canvas' as const) : ('split' as const),
+          rightPaneMode: 'artifact',
+        }));
+
+        const nextShortTitle = deriveWorkspaceTabTitle(resolvedImageTitle, promptText);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === targetTabId && t.view === 'tasks' && !t.customTitle
+              ? { ...t, title: nextShortTitle }
+              : t
+          )
+        );
+        setRecentTasks((prev) =>
+          prev.map((item) =>
+            item.id === conversationTaskId
+              ? {
+                  ...item,
+                  title: resolvedImageTitle,
+                  status: 'Completed',
+                  outputSummary: captionText,
+                  artifact: finishedImageArtifact,
+                }
+              : item
+          )
+        );
+
+        clearTabTimers(targetTabId);
+        finalizeCompletedRun(captionText);
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        failRun(err instanceof Error ? err.message : 'Design View request failed.');
+        return;
+      }
+    }
 
     if (!geminiActive) {
       const preStreamTimer = window.setTimeout(beginStreaming, 480);
@@ -2046,10 +2601,13 @@ export default function App() {
           activeArtifact: activeArtifactCtx,
           attachedSources: resolvedSources,
           attachedDocuments,
-          connectedApps: integrations.filter((i) => i.connected).map((i) => i.name),
+          connectedApps: connectedAppNames,
           webSearchEnabled,
           confirmExternalActions: privacySettings.confirmExternalActions,
           canvasRequested: wantsCanvas,
+          engineRoutingPreference: engineSettings.routingPreference,
+          needsTitleGeneration,
+          existingTaskTitles: recentTasksRef.current.map((t) => t.title),
         }),
       });
 
@@ -2497,6 +3055,213 @@ export default function App() {
     }
   };
 
+  const handleImageReviseArtifact = async (payload: ImageEditSubmitPayload) => {
+    const targetTabId = activeTabIdRef.current;
+    const tabSnap = sessionsRef.current[targetTabId] ?? createEmptyTabSession();
+    const targetArtifact = tabSnap.activeArtifact;
+    const clean = payload.instruction.trim();
+    if (!targetArtifact || !clean || revisingByTab[targetTabId]) return;
+
+    const engineSettings = loadEngineSettings();
+    if (
+      tokenStateRef.current.balance <= 0 &&
+      engineSettings.routingPreference !== 'prefer_local'
+    ) {
+      pushToast(
+        'Workspace tokens depleted',
+        'Top up tokens in Settings → Orbit Engine & Tokens',
+        'warning'
+      );
+      setSettingsTab('engine');
+      navigateToView('settings', targetTabId);
+      return;
+    }
+
+    setRevisingByTab((prev) => ({ ...prev, [targetTabId]: true }));
+    try {
+      const res = await fetch('/api/image/edit', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(supabaseToken ? { Authorization: `Bearer ${supabaseToken}` } : {}),
+        },
+        body: JSON.stringify({
+          prompt: clean,
+          aspectRatio: payload.aspectRatio,
+          primaryImageDataUrl: targetArtifact.imageUrl,
+          currentSvgContent: targetArtifact.svgContent,
+          secondaryImageDataUrl: payload.secondaryImageUrl,
+          maskDataUrl: payload.maskDataUrl,
+          marks: payload.marks,
+          title: targetArtifact.title,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        title?: string;
+        caption?: string;
+        svgContent?: string;
+        usedModel?: string;
+        tokenUsage?: TokenUsageSummary;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok || !data.svgContent) {
+        pushToast(
+          'Design edit failed',
+          data?.error || `Server returned HTTP ${res.status}`,
+          'error'
+        );
+        return;
+      }
+
+      const nextPngUrl = await svgToPngDataUrl(data.svgContent, payload.aspectRatio, 1);
+      const revisedArtifact = recordArtifactVersionSnapshot(targetArtifact, {
+        ...targetArtifact,
+        title: data.title || targetArtifact.title,
+        kind: 'image',
+        version: targetArtifact.version + 1,
+        updatedAt: 'Updated in Design View',
+        content: data.caption || targetArtifact.content,
+        imageUrl: nextPngUrl,
+        mimeType: 'image/png',
+        aspectRatio: payload.aspectRatio,
+        imageSize: '1K',
+        imageModel: data.usedModel,
+        svgContent: data.svgContent,
+        marks: payload.marks,
+        maskDataUrl: undefined,
+        secondaryImageUrl: payload.secondaryImageUrl ?? targetArtifact.secondaryImageUrl,
+      });
+
+      void saveArtifactImagePayloads([revisedArtifact]);
+
+      updateTabSession(targetTabId, (prev) => ({
+        ...prev,
+        sessionDirty: true,
+        activeArtifact: revisedArtifact,
+        artifactsById: {
+          ...prev.artifactsById,
+          [revisedArtifact.id]: revisedArtifact,
+        },
+      }));
+
+      if (data.tokenUsage) {
+        setTokenState((prev) =>
+          applyTokenDeduction(prev, {
+            usage: data.tokenUsage!,
+            taskId: tabSnap.activeRecentTaskId ?? targetArtifact.id,
+            taskTitle: `${revisedArtifact.title} (Edit)`,
+            mode: tabSnap.agentMode,
+          })
+        );
+      }
+
+      pushToast('Design updated in Canvas', clean.slice(0, 72));
+    } catch (err) {
+      pushToast(
+        'Design edit failed',
+        err instanceof Error ? err.message : 'Unable to reach image edit endpoint',
+        'error'
+      );
+    } finally {
+      setRevisingByTab((prev) => ({ ...prev, [targetTabId]: false }));
+    }
+  };
+
+  const handleStartDesignStarter = (
+    starterPrompt: string,
+    aspectRatio?: ImageAspectRatio,
+    suggestedTitle?: string
+  ) => {
+    const targetTabId = activeTabIdRef.current;
+    const sources = [...(sessionsRef.current[targetTabId]?.attachedFiles ?? [])];
+    updateTabSession(targetTabId, (s) => ({
+      ...s,
+      promptValue: '',
+      attachedFiles: [],
+      canvasMode: true,
+      workspaceLayout: s.workspaceLayout === 'canvas' ? 'canvas' : 'split',
+    }));
+    void startStreamingTurn(starterPrompt, sources, true, undefined, {
+      tabId: targetTabId,
+      preferredAspectRatio: aspectRatio,
+      preferredTitle: suggestedTitle,
+    });
+  };
+
+  const handleOpenLibraryImageInCanvas = (file: LibraryFile) => {
+    const targetTabId = activeTabIdRef.current;
+    const imageUrl = file.base64Data
+      ? `data:${file.mimeType || 'image/png'};base64,${file.base64Data}`
+      : file.mimeType === 'image/svg+xml' && file.content?.includes('<svg')
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.content)}`
+      : undefined;
+    if (!imageUrl) return;
+
+    const cleanTitle = processWorkspaceTitle(
+      file.name.replace(/\.[a-z0-9]+$/i, ''),
+      { maxLength: 42 }
+    );
+    const artId = `art-lib-${Date.now()}`;
+    const art: ArtifactItem = recordArtifactVersionSnapshot(null, {
+      id: artId,
+      title: cleanTitle || 'Library Image',
+      kind: 'image',
+      version: 1,
+      updatedAt: 'Opened in Design View',
+      content: `Opened **${file.name}** in **Design View** for spatial markup, mask edits, text overlays, or HD upscaling.`,
+      imageUrl,
+      mimeType: file.mimeType || 'image/png',
+      aspectRatio: '1:1',
+      imageSize: '1K',
+      svgContent:
+        file.mimeType === 'image/svg+xml' && file.content?.includes('<svg')
+          ? file.content
+          : undefined,
+    });
+    void saveArtifactImagePayloads([art]);
+
+    const openMsg: ChatMessage = {
+      id: `msg-img-${Date.now()}`,
+      role: 'assistant',
+      content: `Opened **${file.name}** in Design View. Use **Mark**, **Mask**, **Text**, or **HD Upscale** in Canvas to iterate visually.`,
+      timestamp: 'Just now',
+      artifactId: art.id,
+      attachedSources: [file.name],
+    };
+
+    const nextSession: TabSessionState = {
+      ...createEmptyTabSession('agent'),
+      sessionDirty: false,
+      messages: [openMsg],
+      artifactsById: { [art.id]: art },
+      activeArtifact: art,
+      canvasMode: true,
+      workspaceLayout: 'split',
+      rightPaneMode: 'artifact',
+      activeTask: {
+        ...INITIAL_ACTIVE_TASK,
+        id: `task-img-${Date.now()}`,
+        title: art.title,
+        category: 'Design View',
+        sourcesCount: 1,
+        requiresReview: false,
+        outputSummary: openMsg.content,
+        steps: INITIAL_ACTIVE_TASK.steps.map((s) => ({ ...s, status: 'completed' })),
+      },
+    };
+    updateTabSession(targetTabId, () => nextSession);
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === targetTabId
+          ? { ...t, view: 'tasks', title: deriveWorkspaceTabTitle(art.title) }
+          : t
+      )
+    );
+    pushToast('Opened image in Design View', file.name);
+  };
+
   const handleTogglePause = () => {
     const next = !pausedByTabRef.current[activeTabId];
     pausedByTabRef.current[activeTabId] = next;
@@ -2520,6 +3285,27 @@ export default function App() {
       activeTask: { ...prev.activeTask, statusLabel: 'Stopped' },
     }));
     pushToast('Agent run stopped', undefined, 'warning');
+  };
+
+  const handleEditAssistantMessage = (messageId: string, nextContent: string) => {
+    const targetTabId = activeTabId;
+    const clean = nextContent.trim();
+    if (!clean) return;
+    updateTabSession(targetTabId, (prev) => {
+      const assistantMessages = prev.messages.filter((m) => m.role === 'assistant');
+      const isLatestAssistant = assistantMessages[assistantMessages.length - 1]?.id === messageId;
+      return {
+        ...prev,
+        sessionDirty: true,
+        messages: prev.messages.map((m) =>
+          m.id === messageId ? { ...m, content: clean } : m
+        ),
+        activeTask: isLatestAssistant
+          ? { ...prev.activeTask, outputSummary: clean.slice(0, 240) }
+          : prev.activeTask,
+      };
+    });
+    pushToast('Response updated');
   };
 
   const handleRenameRecentTask = (taskId: string, nextTitle: string) => {
@@ -2574,71 +3360,31 @@ export default function App() {
   };
 
   const handleSelectRecentTask = (task: RecentTask) => {
-    const resolution = resolveTabForRecentTask({
-      tabs: tabsRef.current,
-      activeTabId: activeTabIdRef.current,
-      sessionsByTabId: sessionsRef.current,
-      taskId: task.id,
-    });
+    const targetTabId = activeTabIdRef.current;
+    const currentSnap = sessionsRef.current[targetTabId];
 
-    if (resolution.action === 'focus') {
-      setActiveTabId(resolution.tabId);
+    if (currentSnap?.activeRecentTaskId === task.id) {
       setTabs((prev) =>
-        prev.map((t) => (t.id === resolution.tabId ? { ...t, view: 'tasks' } : t))
+        prev.map((t) => (t.id === targetTabId ? { ...t, view: 'tasks' } : t))
       );
       setMobileNavOpen(false);
       return;
     }
+
+    settleInterruptedTaskInHistory(targetTabId, 'Stopped');
+    clearTabTimers(targetTabId);
+    abortByTabRef.current[targetTabId]?.abort();
+    abortByTabRef.current[targetTabId] = null;
+    pausedByTabRef.current[targetTabId] = false;
+    setPausedByTab((prev) => ({ ...prev, [targetTabId]: false }));
+    setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
 
     const restored = restoreSessionFromRecentTask(task, privacySettings);
     const shortTitle = deriveWorkspaceTabTitle(task.title, task.prompt);
     const initialLayout: WorkspaceLayoutMode = restored.activeArtifact ? 'split' : 'chat';
 
-    if (resolution.action === 'reuse-active') {
-      const targetTabId = resolution.tabId;
-      clearTabTimers(targetTabId);
-      abortByTabRef.current[targetTabId]?.abort();
-      abortByTabRef.current[targetTabId] = null;
-      pausedByTabRef.current[targetTabId] = false;
-      setPausedByTab((prev) => ({ ...prev, [targetTabId]: false }));
-      setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
-
-      updateTabSession(targetTabId, (prev) => ({
-        ...prev,
-        promptValue: '',
-        attachedFiles: [],
-        sessionDirty: false,
-        activeRecentTaskId: task.id,
-        messages: restored.messages,
-        artifactsById: {
-          ...prev.artifactsById,
-          ...restored.artifactsById,
-        },
-        activeArtifact: restored.activeArtifact,
-        activeTask: restored.activeTask,
-        agentMode: restored.agentMode,
-        canvasMode: Boolean(restored.activeArtifact),
-        workspaceLayout: initialLayout,
-        rightPaneMode: restored.rightPaneMode,
-      }));
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === targetTabId
-            ? {
-                ...t,
-                view: 'tasks',
-                title: t.customTitle || shortTitle,
-              }
-            : t
-        )
-      );
-      setMobileNavOpen(false);
-      return;
-    }
-
-    const newTabId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const nextSession: TabSessionState = {
-      ...createEmptyTabSession(restored.agentMode),
+    updateTabSession(targetTabId, (prev) => ({
+      ...prev,
       promptValue: '',
       attachedFiles: [],
       sessionDirty: false,
@@ -2651,141 +3397,20 @@ export default function App() {
       canvasMode: Boolean(restored.activeArtifact),
       workspaceLayout: initialLayout,
       rightPaneMode: restored.rightPaneMode,
-    };
-    sessionsRef.current = {
-      ...sessionsRef.current,
-      [newTabId]: nextSession,
-    };
-    setSessionsByTabId((prev) => ({
-      ...prev,
-      [newTabId]: nextSession,
     }));
-    setTabs((prev) => [...prev, { id: newTabId, title: shortTitle, view: 'tasks' }]);
-    setActiveTabId(newTabId);
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === targetTabId
+          ? {
+              ...t,
+              view: 'tasks',
+              title: shortTitle,
+              customTitle: undefined,
+            }
+          : t
+      )
+    );
     setMobileNavOpen(false);
-  };
-
-  const handleSelectTab = (tabId: string) => {
-    setActiveTabId(tabId);
-    setMobileNavOpen(false);
-  };
-
-  const handleAddTab = () => {
-    const newId = `tab-${Date.now()}`;
-    const defaultView = preferenceSettings.defaultView;
-    const nextTab: WorkspaceTab = {
-      id: newId,
-      title: defaultView === 'tasks' ? 'Orbit' : getViewLabel(defaultView),
-      view: defaultView,
-    };
-    const emptySession = createEmptyTabSession();
-    sessionsRef.current = {
-      ...sessionsRef.current,
-      [newId]: emptySession,
-    };
-    setSessionsByTabId((prev) => ({
-      ...prev,
-      [newId]: emptySession,
-    }));
-    setTabs((prev) => [...prev, nextTab]);
-    setActiveTabId(newId);
-  };
-
-  const handleRenameTab = (tabId: string, nextTitle: string) => {
-    setTabs((prev) => renameWorkspaceTab(prev, tabId, nextTitle));
-  };
-
-  const handleDuplicateTab = (tabId: string) => {
-    const sourceTab = tabsRef.current.find((t) => t.id === tabId);
-    if (!sourceTab) return;
-    const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const sourceSession = sessionsRef.current[tabId] ?? createEmptyTabSession();
-    const clonedSession: TabSessionState = {
-      ...sourceSession,
-      attachedFiles: [...sourceSession.attachedFiles],
-      messages: sourceSession.messages.map((m) => ({ ...m, isStreaming: false })),
-      artifactsById: { ...sourceSession.artifactsById },
-    };
-    sessionsRef.current = {
-      ...sessionsRef.current,
-      [newId]: clonedSession,
-    };
-    setSessionsByTabId((prev) => ({
-      ...prev,
-      [newId]: clonedSession,
-    }));
-    const baseTitle = (sourceTab.customTitle || sourceTab.title).slice(0, 30);
-    const clonedTab: WorkspaceTab = {
-      id: newId,
-      title: `${baseTitle} (copy)`,
-      customTitle: `${baseTitle} (copy)`,
-      view: sourceTab.view,
-    };
-    setTabs((prev) => [...prev, clonedTab]);
-    setActiveTabId(newId);
-    pushToast('Tab duplicated', clonedTab.title);
-  };
-
-  const handleCloseOtherTabs = (keepTabId: string) => {
-    const keepTab = tabsRef.current.find((t) => t.id === keepTabId);
-    if (!keepTab) return;
-    const toCloseIds = tabsRef.current
-      .filter((t) => t.id !== keepTabId)
-      .map((t) => t.id);
-    for (const tid of toCloseIds) {
-      settleInterruptedTaskInHistory(tid, 'Stopped');
-      clearTabTimers(tid);
-      abortByTabRef.current[tid]?.abort();
-      delete abortByTabRef.current[tid];
-      delete pausedByTabRef.current[tid];
-    }
-    const keptSession = sessionsRef.current[keepTabId] ?? createEmptyTabSession();
-    sessionsRef.current = { [keepTabId]: keptSession };
-    setSessionsByTabId({ [keepTabId]: keptSession });
-    setRunningByTab((prev) => (prev[keepTabId] ? { [keepTabId]: prev[keepTabId] } : {}));
-    setPausedByTab((prev) => (prev[keepTabId] ? { [keepTabId]: prev[keepTabId] } : {}));
-    setRevisingByTab((prev) => (prev[keepTabId] ? { [keepTabId]: prev[keepTabId] } : {}));
-    setTabs([keepTab]);
-    setActiveTabId(keepTabId);
-  };
-
-  const handleCloseTab = (tabId: string) => {
-    if (tabs.length === 1) {
-      navigateToView('tasks', tabId);
-      return;
-    }
-    settleInterruptedTaskInHistory(tabId, 'Stopped');
-    clearTabTimers(tabId);
-    abortByTabRef.current[tabId]?.abort();
-    delete abortByTabRef.current[tabId];
-    delete pausedByTabRef.current[tabId];
-    setSessionsByTabId((prev) => {
-      const copy = { ...prev };
-      delete copy[tabId];
-      sessionsRef.current = copy;
-      return copy;
-    });
-    setRunningByTab((prev) => {
-      const copy = { ...prev };
-      delete copy[tabId];
-      return copy;
-    });
-    setPausedByTab((prev) => {
-      const copy = { ...prev };
-      delete copy[tabId];
-      return copy;
-    });
-    setRevisingByTab((prev) => {
-      const copy = { ...prev };
-      delete copy[tabId];
-      return copy;
-    });
-
-    const filtered = tabs.filter((t) => t.id !== tabId);
-    setTabs(filtered);
-    if (activeTabId === tabId) {
-      setActiveTabId(filtered[filtered.length - 1].id);
-    }
   };
 
   const handleRefreshLibrary = async () => {
@@ -3129,6 +3754,52 @@ export default function App() {
   };
 
   const handleSaveArtifactToLibrary = (artifact: ArtifactItem) => {
+    if (artifact.kind === 'image' && (artifact.imageUrl || artifact.svgContent)) {
+      void (async () => {
+        try {
+          const ratio = artifact.aspectRatio ?? '1:1';
+          const baseSrc =
+            artifact.imageUrl ||
+            (artifact.svgContent
+              ? await svgToPngDataUrl(artifact.svgContent, ratio, 1)
+              : '');
+          if (!baseSrc) return;
+          const compositedUrl = await compositeDesignImageToDataUrl({
+            imageUrl: baseSrc,
+            textLayers: artifact.textLayers,
+            format: 'png',
+          });
+          const base64Data = compositedUrl.replace(/^data:image\/[^;]+;base64,/, '');
+          const approxBytes = Math.round((base64Data.length * 3) / 4);
+          const filename = buildUniqueCanvasLibraryFilename(
+            artifact.title,
+            libraryFilesRef.current,
+            '.png',
+            'Design'
+          );
+          const saved: LibraryFile = {
+            id: `file-art-${Date.now()}`,
+            name: filename,
+            typeLabel: 'PNG Image',
+            extension: 'Other',
+            addedDate: formatShortWorkspaceDate(),
+            location: 'In workspace',
+            sizeLabel: `${Math.max(1, Math.round(approxBytes / 1024))} KB`,
+            summary: (artifact.content || `Design View artwork (${ratio})`).slice(0, 180),
+            base64Data,
+            mimeType: 'image/png',
+          };
+          void saveLibraryFilePayloads([saved]);
+          setLibraryFiles((prev) => [saved, ...prev]);
+          pushToast('Saved design image to Library', filename);
+          pushNotification(`Saved "${filename}" to Library`, { targetView: 'library' });
+        } catch {
+          pushToast('Could not save image to Library', undefined, 'error');
+        }
+      })();
+      return;
+    }
+
     const filename = buildUniqueCanvasLibraryFilename(
       artifact.title,
       libraryFilesRef.current
@@ -3145,6 +3816,7 @@ export default function App() {
       content: artifact.content,
       mimeType: 'text/markdown',
     };
+    void saveLibraryFilePayloads([saved]);
     setLibraryFiles((prev) => [saved, ...prev]);
     pushToast('Saved artifact to Library', filename);
     pushNotification(`Saved "${filename}" to Library`, { targetView: 'library' });
@@ -3270,6 +3942,7 @@ export default function App() {
 
     const freshSchedules = INITIAL_SCHEDULES.map((s) => normalizeScheduleItem(s));
     const freshSessions = { [INITIAL_TABS[0].id]: createEmptyTabSession() };
+    const freshTokenState = createInitialTokenState();
 
     tabsRef.current = INITIAL_TABS;
     activeTabIdRef.current = INITIAL_TABS[0].id;
@@ -3284,10 +3957,12 @@ export default function App() {
     profileSettingsRef.current = INITIAL_PROFILE_SETTINGS;
     preferenceSettingsRef.current = INITIAL_PREFERENCE_SETTINGS;
     notificationSettingsRef.current = INITIAL_NOTIFICATION_SETTINGS;
+    tokenStateRef.current = freshTokenState;
 
     setTabs(INITIAL_TABS);
     setActiveTabId(INITIAL_TABS[0].id);
     setSessionsByTabId(freshSessions);
+    setTokenState(freshTokenState);
     setRunningByTab({});
     setPausedByTab({});
     setRevisingByTab({});
@@ -3326,6 +4001,7 @@ export default function App() {
       profile: INITIAL_PROFILE_SETTINGS,
       preferences: INITIAL_PREFERENCE_SETTINGS,
       notifications: INITIAL_NOTIFICATION_SETTINGS,
+      tokenState: freshTokenState,
     });
 
     void syncIntegrationsStatus();
@@ -3604,7 +4280,15 @@ export default function App() {
   };
 
   const handleOpenRunInCanvas = (entry: AutomationRunLogEntry) => {
-    const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const targetTabId = activeTabIdRef.current;
+    settleInterruptedTaskInHistory(targetTabId, 'Stopped');
+    clearTabTimers(targetTabId);
+    abortByTabRef.current[targetTabId]?.abort();
+    abortByTabRef.current[targetTabId] = null;
+    pausedByTabRef.current[targetTabId] = false;
+    setPausedByTab((prev) => ({ ...prev, [targetTabId]: false }));
+    setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
+
     const artifactId = `art-run-${Date.now()}`;
     const cleanRunTitle = processWorkspaceTitle(entry.title || 'Automation run output', {
       maxLength: 48,
@@ -3647,10 +4331,12 @@ export default function App() {
       },
     };
     const tabTitle = deriveWorkspaceTabTitle(cleanRunTitle);
-    sessionsRef.current = { ...sessionsRef.current, [newId]: nextSession };
-    setSessionsByTabId((prev) => ({ ...prev, [newId]: nextSession }));
-    setTabs((prev) => [...prev, { id: newId, title: tabTitle, view: 'tasks' }]);
-    setActiveTabId(newId);
+    updateTabSession(targetTabId, () => nextSession);
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === targetTabId ? { ...t, title: tabTitle, view: 'tasks' } : t
+      )
+    );
   };
 
   const handleOpenSourceFile = (filename: string) => {
@@ -3681,27 +4367,26 @@ export default function App() {
     if (launchOptions?.prompt) {
       const targetTabId = activeTabIdRef.current;
       const currentSess = sessionsRef.current[targetTabId];
-      const needsFreshTab =
+      const needsFreshSession =
         currentSess &&
         (currentSess.messages.length > 0 || Boolean(currentSess.activeRecentTaskId));
 
-      let runTabId = targetTabId;
-      if (needsFreshTab) {
-        runTabId = `tab-${Date.now()}`;
+      if (needsFreshSession) {
+        settleInterruptedTaskInHistory(targetTabId, 'Stopped');
+        clearTabTimers(targetTabId);
+        abortByTabRef.current[targetTabId]?.abort();
+        abortByTabRef.current[targetTabId] = null;
+        pausedByTabRef.current[targetTabId] = false;
+        setPausedByTab((prev) => ({ ...prev, [targetTabId]: false }));
+        setRunningByTab((prev) => ({ ...prev, [targetTabId]: false }));
         const freshSess = createEmptyTabSession(
           launchOptions.mode ?? currentSess?.agentMode ?? 'agent'
         );
         freshSess.canvasMode = Boolean(launchOptions.canvasMode);
         freshSess.workspaceLayout = launchOptions.canvasMode ? 'split' : 'chat';
-        sessionsRef.current = { ...sessionsRef.current, [runTabId]: freshSess };
-        setSessionsByTabId((prev) => ({ ...prev, [runTabId]: freshSess }));
-        setTabs((prev) => [...prev, { id: runTabId, title: 'Orbit', view: 'tasks' }]);
-        setActiveTabId(runTabId);
+        updateTabSession(targetTabId, () => freshSess);
       } else {
-        setTabs((prev) =>
-          prev.map((t) => (t.id === runTabId ? { ...t, view: 'tasks' } : t))
-        );
-        updateTabSession(runTabId, (prev) => ({
+        updateTabSession(targetTabId, (prev) => ({
           ...prev,
           canvasMode: Boolean(launchOptions.canvasMode),
           workspaceLayout: launchOptions.canvasMode ? 'split' : 'chat',
@@ -3709,10 +4394,16 @@ export default function App() {
         }));
       }
 
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === targetTabId ? { ...t, title: 'Orbit', view: 'tasks' } : t
+        )
+      );
+
       dispatchPromptImmediately(
         launchOptions.prompt,
         [],
-        runTabId,
+        targetTabId,
         launchOptions.mode
       );
     }
@@ -3852,21 +4543,25 @@ export default function App() {
       {/* Main Content Area */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-orbit-canvas">
         <TopBar
-          tabs={tabs}
-          activeTabId={activeTabId}
           activeView={activeView}
+          activeTitle={
+            activeView === 'tasks'
+              ? activeTask.title && activeTask.title !== 'Orbit agent ready'
+                ? activeTask.title
+                : 'Orbit'
+              : getViewLabel(activeView)
+          }
+          tokenBalance={tokenState.balance}
           profile={profileSettings}
           notifications={notifications}
           onMarkAllRead={() =>
             setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })))
           }
           onSelectNotification={handleSelectNotification}
-          onSelectTab={handleSelectTab}
-          onCloseTab={handleCloseTab}
-          onAddTab={handleAddTab}
-          onRenameTab={handleRenameTab}
-          onDuplicateTab={handleDuplicateTab}
-          onCloseOtherTabs={handleCloseOtherTabs}
+          onOpenTokensSettings={() => {
+            setSettingsTab('engine');
+            navigateToView('settings');
+          }}
           onOpenCommandPalette={() => setShowCommandPalette(true)}
           onOpenHelp={() => setShowHelpModal(true)}
           onOpenSettings={() => {
@@ -3943,6 +4638,7 @@ export default function App() {
                 }));
                 pushToast('Skipped external action');
               }}
+              onEditMessage={handleEditAssistantMessage}
               onRegenerateMessage={(msgId) => {
                 const idx = messages.findIndex((m) => m.id === msgId);
                 const prevUser = [...messages]
@@ -4014,6 +4710,9 @@ export default function App() {
                 pushToast('Opened in Canvas', created.title);
               }}
               onUpdateArtifact={(updated) => {
+                const persistedHolder: { current: ArtifactItem | null } = {
+                  current: null,
+                };
                 updateTabSession(activeTabId, (prev) => {
                   const previous =
                     prev.artifactsById[updated.id] ?? prev.activeArtifact;
@@ -4026,6 +4725,7 @@ export default function App() {
                           version: (previous?.version ?? updated.version) + 1,
                         })
                       : recordArtifactVersionSnapshot(previous, updated);
+                  persistedHolder.current = withSnapshot;
                   return {
                     ...prev,
                     sessionDirty: true,
@@ -4036,10 +4736,20 @@ export default function App() {
                     },
                   };
                 });
+                const savedDesign = persistedHolder.current;
+                if (
+                  savedDesign &&
+                  (savedDesign.kind === 'image' ||
+                    Boolean(savedDesign.imageUrl || savedDesign.svgContent))
+                ) {
+                  void saveArtifactImagePayloads([savedDesign]);
+                }
               }}
               onReviseArtifact={(instruction) => {
                 void handleReviseArtifact(instruction);
               }}
+              onReviseImageArtifact={handleImageReviseArtifact}
+              onStartDesignStarter={handleStartDesignStarter}
               isRevisingArtifact={isRevisingArtifact}
               onSaveArtifactToLibrary={handleSaveArtifactToLibrary}
               onShareArtifact={(artifact, target) =>
@@ -4372,6 +5082,15 @@ export default function App() {
                 onUpdatePreferences={setPreferenceSettings}
                 notifications={notificationSettings}
                 onUpdateNotifications={setNotificationSettings}
+                personalization={personalizationSettings}
+                onUpdatePersonalization={setPersonalizationSettings}
+                mailOrbit={mailOrbitSettings}
+                onUpdateMailOrbit={setMailOrbitSettings}
+                archivedTasks={archivedTasks}
+                onRestoreArchivedTask={handleRestoreArchivedTask}
+                onDeleteArchivedTask={handleDeleteArchivedTask}
+                sharedTaskLinks={sharedTaskLinks}
+                onRevokeSharedLink={handleRevokeSharedLink}
                 supabaseStatus={supabaseStatus}
                 supabaseUser={supabaseUser}
                 supabaseSyncing={supabaseSyncing}
@@ -4384,6 +5103,16 @@ export default function App() {
                 onExportBackup={handleExportWorkspaceBackup}
                 onImportBackup={handleImportWorkspaceBackup}
                 onResetWorkspace={() => setShowResetWorkspaceModal(true)}
+                tokenState={tokenState}
+                onRefillTokens={(amount) => {
+                  const add = amount ?? 250_000;
+                  setTokenState((prev) => refillTokenBalance(prev, add));
+                  pushToast('Tokens added', `+${formatTokenCount(add)} workspace tokens`);
+                }}
+                onResetTokens={() => {
+                  setTokenState((prev) => resetTokenAllowance(prev));
+                  pushToast('Token allowance reset', 'Restored 250,000 tokens');
+                }}
               />
             </Suspense>
           )}
@@ -4523,6 +5252,7 @@ export default function App() {
             onClose={() => setPreviewFile(null)}
             onRenameFile={handleRenameLibraryFile}
             onDownloadFile={handleDownloadLibraryFile}
+            onOpenInCanvas={handleOpenLibraryImageInCanvas}
             onUseInTask={(file) => {
               updateTabSession(activeTabId, (prev) => ({
                 ...prev,

@@ -532,6 +532,9 @@ export function LibraryView({
                               extension={file.extension}
                               name={file.name}
                               typeLabel={file.typeLabel}
+                              base64Data={file.base64Data}
+                              mimeType={file.mimeType}
+                              content={file.content}
                             />
                             <div className="min-w-0 flex-1">
                               <div className="truncate text-[13.5px] font-semibold text-orbit-ink group-hover:text-orbit-teal">
@@ -637,6 +640,9 @@ export function LibraryView({
                                 extension={file.extension}
                                 name={file.name}
                                 typeLabel={file.typeLabel}
+                                base64Data={file.base64Data}
+                                mimeType={file.mimeType}
+                                content={file.content}
                               />
                               <div className="min-w-0">
                                 <span className="block break-words text-[13.5px] leading-snug font-semibold text-orbit-ink group-hover:text-orbit-teal">

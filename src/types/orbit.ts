@@ -5,12 +5,34 @@ export type OrbitView =
   | 'integrations'
   | 'settings';
 
+export type CanonicalSettingsTab =
+  | 'account'
+  | 'usage'
+  | 'general'
+  | 'personalization'
+  | 'mail'
+  | 'data'
+  | 'engine'
+  | 'shortcuts';
+
 export type SettingsTab =
+  | CanonicalSettingsTab
   | 'profile'
   | 'preferences'
-  | 'engine'
   | 'privacy'
   | 'notifications';
+
+export type ComposerExecutionMode = 'adaptive' | 'chat' | 'agent';
+export type RunningTaskAction = 'steer' | 'queue';
+export type AccentColorId =
+  | 'default'
+  | 'blue'
+  | 'green'
+  | 'purple'
+  | 'orange'
+  | 'pink'
+  | 'slate';
+export type UiDensity = 'standard' | 'compact';
 
 export type IntegrationCategory =
   | 'All'
@@ -40,7 +62,37 @@ export type IntegrationSortOption = 'featured' | 'name-asc' | 'status';
 
 export type AgentMode = 'agent' | 'research' | 'fast' | 'swarm';
 
-export type ArtifactKind = 'document' | 'slides' | 'table' | 'code';
+export type ArtifactKind = 'document' | 'slides' | 'table' | 'code' | 'image';
+
+export type ImageAspectRatio = '1:1' | '16:9' | '4:3' | '3:4' | '9:16' | '21:9';
+export type ImageQualityTier = 'standard' | 'pro';
+export type ImageResolution = '1K' | '2K' | '4K';
+
+export interface ImageMarkPin {
+  id: string;
+  number: number;
+  xPercent: number;
+  yPercent: number;
+  sourceSlot: 'primary' | 'secondary';
+  cropDataUrl?: string;
+  label?: string;
+}
+
+export type SlideThemeId = 'clean' | 'royale' | 'pulse' | 'gazette' | 'midnight';
+
+export interface CanvasTextLayer {
+  id: string;
+  text: string;
+  xPercent: number;
+  yPercent: number;
+  fontSize: number;
+  color: string;
+  fontWeight: 'normal' | 'semibold' | 'bold';
+  fontFamily?: 'sans' | 'serif' | 'mono';
+  backgroundColor?: string;
+  align?: 'left' | 'center' | 'right';
+  opacity?: number;
+}
 
 export interface SlideItem {
   id: string;
@@ -57,10 +109,21 @@ export interface ArtifactVersionSnapshot {
   content: string;
   updatedAt: string;
   slides?: SlideItem[];
+  slideTheme?: SlideThemeId;
   tableData?: {
     headers: string[];
     rows: string[][];
   };
+  imageUrl?: string;
+  secondaryImageUrl?: string;
+  maskDataUrl?: string;
+  mimeType?: string;
+  aspectRatio?: ImageAspectRatio;
+  imageSize?: ImageResolution;
+  imageModel?: string;
+  svgContent?: string;
+  marks?: ImageMarkPin[];
+  textLayers?: CanvasTextLayer[];
 }
 
 export interface ArtifactItem {
@@ -71,10 +134,21 @@ export interface ArtifactItem {
   updatedAt: string;
   content: string;
   slides?: SlideItem[];
+  slideTheme?: SlideThemeId;
   tableData?: {
     headers: string[];
     rows: string[][];
   };
+  imageUrl?: string;
+  secondaryImageUrl?: string;
+  maskDataUrl?: string;
+  mimeType?: string;
+  aspectRatio?: ImageAspectRatio;
+  imageSize?: ImageResolution;
+  imageModel?: string;
+  svgContent?: string;
+  marks?: ImageMarkPin[];
+  textLayers?: CanvasTextLayer[];
   versions?: ArtifactVersionSnapshot[];
 }
 
@@ -115,11 +189,97 @@ export interface SwarmSubAgent {
   sourcesFound?: string[];
 }
 
+export type PhaseToolKind =
+  | 'search'
+  | 'browser'
+  | 'editor'
+  | 'file'
+  | 'image'
+  | 'command'
+  | 'failover'
+  | 'deliver';
+
+export interface ReasoningSubStep {
+  id: string;
+  text: string;
+  toolLabel?: string;
+  toolKind?: PhaseToolKind;
+  badge?: string;
+}
+
 export interface ReasoningStep {
   id: string;
   label: string;
   detail?: string;
   status: 'running' | 'completed' | 'skipped' | 'failed';
+  subSteps?: ReasoningSubStep[];
+}
+
+export interface TokenUsageSummary {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  savedTokens?: number;
+  modelId: string;
+  source?: 'gemini' | 'estimated' | 'local';
+}
+
+export interface TokenLedgerEntry {
+  id: string;
+  taskId?: string;
+  taskTitle: string;
+  modelId: string;
+  mode?: AgentMode;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  savedTokens?: number;
+  createdAt: string;
+}
+
+export interface WorkspaceTokenState {
+  balance: number;
+  monthlyLimit: number;
+  totalUsed: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalSaved: number;
+  lastUpdatedAt: string;
+  history: TokenLedgerEntry[];
+}
+
+export interface ClarificationOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface ClarificationCard {
+  id: string;
+  question: string;
+  multiSelect?: boolean;
+  options: ClarificationOption[];
+  selectedIds?: string[];
+  customInput?: string;
+  submitted?: boolean;
+  dismissed?: boolean;
+}
+
+export interface SuggestedKnowledgeItem {
+  id: string;
+  title: string;
+  trigger: string;
+  scope: 'always' | 'conditional';
+  content: string;
+  accepted?: boolean;
+  dismissed?: boolean;
+}
+
+export interface ChatAgentHandoff {
+  prompt: string;
+  reason: string;
+  dismissed?: boolean;
+  promoted?: boolean;
 }
 
 export interface ChatMessage {
@@ -128,6 +288,8 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
   mode?: AgentMode;
+  executionMode?: 'chat' | 'agent';
+  introNarration?: string;
   attachedSources?: string[];
   reasoningSummary?: string;
   thoughtProcess?: string;
@@ -138,6 +300,10 @@ export interface ChatMessage {
   citations?: string[];
   artifactId?: string;
   approval?: InlineApprovalRequest;
+  clarification?: ClarificationCard;
+  handoffOffer?: ChatAgentHandoff;
+  suggestedKnowledge?: SuggestedKnowledgeItem;
+  tokenUsage?: TokenUsageSummary;
   isStreaming?: boolean;
 }
 
@@ -157,9 +323,17 @@ export interface WorkspaceTab {
 
 export type WorkspaceLayoutMode = 'chat' | 'split' | 'canvas';
 
+export interface QueuedPromptItem {
+  id: string;
+  prompt: string;
+  sources: string[];
+  createdAt: string;
+}
+
 export interface TabSessionState {
   promptValue: string;
   agentMode: AgentMode;
+  composerMode?: ComposerExecutionMode;
   attachedFiles: string[];
   activeSkillId?: string | null;
   activeRecentTaskId: string | null;
@@ -171,6 +345,7 @@ export interface TabSessionState {
   workspaceLayout?: WorkspaceLayoutMode;
   rightPaneMode: 'activity' | 'artifact';
   sessionDirty: boolean;
+  queuedPrompts?: QueuedPromptItem[];
 }
 
 export interface RecentTask {
@@ -179,8 +354,9 @@ export interface RecentTask {
   prompt: string;
   updatedAt: string;
   createdAtIso?: string;
-  status: 'Completed' | 'In progress' | 'Draft' | 'Stopped';
+  status: 'Completed' | 'In progress' | 'Draft' | 'Stopped' | 'Blocked';
   mode?: AgentMode;
+  archived?: boolean;
   outputSummary?: string;
   outputHighlights?: string[];
   outputSources?: string[];
@@ -214,13 +390,13 @@ export interface AttachedDocumentPayload {
 export interface ActivitySubStep {
   id: string;
   label: string;
-  status: 'completed' | 'active' | 'pending';
+  status: 'completed' | 'active' | 'pending' | 'failed';
 }
 
 export interface ActivityStep {
   id: string;
   label: string;
-  status: 'completed' | 'active' | 'pending';
+  status: 'completed' | 'active' | 'pending' | 'failed';
   subSteps?: ActivitySubStep[];
 }
 
@@ -232,6 +408,7 @@ export interface ActiveWorkspaceTask {
   requiresReview: boolean;
   steps: ActivityStep[];
   reviewSummary: string;
+  statusLabel?: string;
   outputSummary?: string;
   outputHighlights?: string[];
   outputSources?: string[];
@@ -342,6 +519,64 @@ export interface WorkspaceSkill {
   isCustom?: boolean;
 }
 
+export interface KnowledgeRule {
+  id: string;
+  title: string;
+  trigger: string;
+  scope: 'always' | 'conditional';
+  content: string;
+  enabled: boolean;
+  createdAt: string;
+  source?: 'manual' | 'suggested';
+}
+
+export interface PersonalizationSettings {
+  nickname: string;
+  occupation: string;
+  aboutYou: string;
+  customInstructions: string;
+  enableAgentsMd: boolean;
+  agentsMdContent: string;
+  useKnowledge: boolean;
+  knowledgeRules: KnowledgeRule[];
+}
+
+export interface MailOrbitSettings {
+  enabled: boolean;
+  forwardingAddress: string;
+  approvedSenders: string[];
+  autoRunIncoming: boolean;
+  notifyOnCompletion: boolean;
+}
+
+export interface MailOrbitMessage {
+  id: string;
+  from: string;
+  subject: string;
+  body: string;
+  receivedAt: string;
+  taskId?: string;
+  status: 'queued' | 'dispatched';
+}
+
+export interface CustomShortcutBinding {
+  id: string;
+  action: string;
+  description: string;
+  keys: string;
+  customizable?: boolean;
+}
+
+export interface SharedTaskLink {
+  id: string;
+  taskId: string;
+  taskTitle: string;
+  url: string;
+  createdAt: string;
+  access: 'public' | 'workspace';
+  views: number;
+}
+
 export interface PrivacySettings {
   confirmExternalActions: boolean;
   useTaskHistory: boolean;
@@ -363,6 +598,13 @@ export interface PreferenceSettings {
   keyboardShortcuts: boolean;
   theme: ThemeMode;
   logoStyle?: 'nexus' | 'prism' | 'stellar';
+  accentColor?: AccentColorId;
+  fontSizePx?: number;
+  uiDensity?: UiDensity;
+  defaultChatMode?: ComposerExecutionMode;
+  runningTaskAction?: RunningTaskAction;
+  soundAlerts?: boolean;
+  voiceDictionary?: string[];
 }
 
 export interface NotificationSettings {

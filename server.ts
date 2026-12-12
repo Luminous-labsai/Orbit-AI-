@@ -51,9 +51,15 @@ import {
 } from './src/server/documentParser.ts';
 import {
   callGeminiWithFallback,
+  generateUniqueChatTitleWithAi,
   runLiveAgentExecution,
   type AgentStreamEvent,
 } from './src/server/agentRunner.ts';
+import {
+  editDesignWithContext,
+  generateDesignVector,
+  vectorizeDesignImage,
+} from './src/server/imageRunner.ts';
 import { executeWebSearch } from './src/server/liveWebTools.ts';
 import { runCodeInSandbox } from './src/server/sandboxRunner.ts';
 import { BackgroundScheduler } from './src/server/backgroundScheduler.ts';
@@ -1310,6 +1316,26 @@ async function startServer() {
     const confirmExternalActions = body.confirmExternalActions !== false;
     const canvasRequested =
       body.canvasRequested === true || body.canvasMode === true;
+    const engineRoutingPreference =
+      body.engineRoutingPreference === 'always_fast' ||
+      body.engineRoutingPreference === 'always_reasoning' ||
+      body.engineRoutingPreference === 'prefer_local'
+        ? body.engineRoutingPreference
+        : 'auto';
+    const executionMode =
+      body.executionMode === 'chat' || body.executionMode === 'agent'
+        ? body.executionMode
+        : undefined;
+    const personalizationInstruction =
+      typeof body.personalizationInstruction === 'string'
+        ? body.personalizationInstruction.trim().slice(0, 6000)
+        : undefined;
+    const needsTitleGeneration = body.needsTitleGeneration === true;
+    const existingTaskTitles = Array.isArray(body.existingTaskTitles)
+      ? body.existingTaskTitles
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .slice(0, 30)
+      : [];
     const attachedSources = Array.isArray(body.attachedSources)
       ? body.attachedSources.filter((s): s is string => typeof s === 'string').slice(0, 10)
       : [];
@@ -1502,6 +1528,9 @@ async function startServer() {
         recentTasksContext,
         canvasRequested,
         confirmExternalActions,
+        engineRoutingPreference,
+        executionMode,
+        personalizationInstruction,
         onEvent: writeEvent,
       });
 
@@ -1675,6 +1704,18 @@ async function startServer() {
         }
       }
 
+      let suggestedTitle: string | undefined;
+      if (needsTitleGeneration) {
+        const titleResult = await generateUniqueChatTitleWithAi(ai, {
+          prompt,
+          responseContent: result.content,
+          existingTaskTitles,
+        }).catch(() => undefined);
+        if (titleResult?.title) {
+          suggestedTitle = titleResult.title;
+        }
+      }
+
       const finalPayload = {
         live: true,
         content: result.content,
@@ -1685,6 +1726,9 @@ async function startServer() {
         reasoningSummary: result.reasoningSummary,
         thoughtProcess: result.thoughtProcess,
         thinkingSeconds: result.thinkingSeconds,
+        usedModel: result.usedModel,
+        tokenUsage: result.tokenUsage,
+        ...(suggestedTitle ? { suggestedTitle } : {}),
         approval,
       };
 
@@ -1828,6 +1872,134 @@ async function startServer() {
         ok: false,
         error:
           err instanceof Error ? err.message : 'Failed to revise artifact with Gemini.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // Design View (Manus-style Canvas Image Generation, Spatial Edit & Vectorize)
+  // =========================================================================
+
+  app.post('/api/image/generate', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Gemini is not configured on the server (missing GEMINI_API_KEY).',
+      });
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      return res.status(400).json({ ok: false, error: 'Prompt is required.' });
+    }
+
+    try {
+      const result = await generateDesignVector(ai, {
+        prompt,
+        aspectRatio:
+          typeof body.aspectRatio === 'string'
+            ? (body.aspectRatio as '1:1' | '16:9' | '4:3' | '3:4' | '9:16' | '21:9')
+            : '1:1',
+        stylePreset: typeof body.stylePreset === 'string' ? body.stylePreset : undefined,
+        referenceImageDataUrl:
+          typeof body.referenceImageDataUrl === 'string'
+            ? body.referenceImageDataUrl
+            : undefined,
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error:
+          err instanceof Error ? err.message : 'Design View generation failed.',
+      });
+    }
+  });
+
+  app.post('/api/image/edit', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Gemini is not configured on the server (missing GEMINI_API_KEY).',
+      });
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      return res.status(400).json({ ok: false, error: 'Edit instruction is required.' });
+    }
+
+    try {
+      const result = await editDesignWithContext(ai, {
+        prompt,
+        aspectRatio:
+          typeof body.aspectRatio === 'string'
+            ? (body.aspectRatio as '1:1' | '16:9' | '4:3' | '3:4' | '9:16' | '21:9')
+            : '1:1',
+        primaryImageDataUrl:
+          typeof body.primaryImageDataUrl === 'string' ? body.primaryImageDataUrl : undefined,
+        currentSvgContent:
+          typeof body.currentSvgContent === 'string' ? body.currentSvgContent : undefined,
+        secondaryImageDataUrl:
+          typeof body.secondaryImageDataUrl === 'string'
+            ? body.secondaryImageDataUrl
+            : undefined,
+        maskDataUrl: typeof body.maskDataUrl === 'string' ? body.maskDataUrl : undefined,
+        marks: Array.isArray(body.marks) ? body.marks : undefined,
+        title: typeof body.title === 'string' ? body.title : undefined,
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Design View edit failed.',
+      });
+    }
+  });
+
+  app.post('/api/image/vectorize', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Gemini is not configured on the server (missing GEMINI_API_KEY).',
+      });
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const imageDataUrl =
+      typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    if (!imageDataUrl) {
+      return res.status(400).json({ ok: false, error: 'imageDataUrl is required.' });
+    }
+
+    try {
+      const result = await vectorizeDesignImage(ai, {
+        imageDataUrl,
+        aspectRatio:
+          typeof body.aspectRatio === 'string'
+            ? (body.aspectRatio as '1:1' | '16:9' | '4:3' | '3:4' | '9:16' | '21:9')
+            : '1:1',
+        title: typeof body.title === 'string' ? body.title : undefined,
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Design View vectorize failed.',
       });
     }
   });

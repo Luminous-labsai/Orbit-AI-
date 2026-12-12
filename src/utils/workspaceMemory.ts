@@ -304,6 +304,37 @@ export function deriveWorkspaceTabTitle(
   });
 }
 
+
+export function ensureUniqueChatTitle(
+  candidateTitle: string,
+  existingTasks: Array<{ id?: string; title: string }>,
+  excludeTaskId?: string | null,
+  fallbackPrompt?: string
+): string {
+  const base = processWorkspaceTitle(candidateTitle, {
+    fallbackPrompt,
+    maxLength: 42,
+  });
+  const normalizedTaken = new Set(
+    existingTasks
+      .filter((t) => !excludeTaskId || t.id !== excludeTaskId)
+      .map((t) => t.title.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (!normalizedTaken.has(base.toLowerCase())) {
+    return base;
+  }
+  let suffix = 2;
+  while (suffix < 200) {
+    const candidate = `${base} (${suffix})`;
+    if (!normalizedTaken.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    suffix += 1;
+  }
+  return `${base} (${Date.now().toString().slice(-3)})`;
+}
+
 export function sanitizeAutomationSummaryExcerpt(
   text: string,
   maxLength = 260
@@ -925,8 +956,27 @@ function toArtifactSnapshot(artifact: ArtifactItem): ArtifactVersionSnapshot {
     content: artifact.content,
     updatedAt: artifact.updatedAt,
     slides: artifact.slides,
+    slideTheme: artifact.slideTheme,
     tableData: artifact.tableData,
+    imageUrl: artifact.imageUrl,
+    secondaryImageUrl: artifact.secondaryImageUrl,
+    mimeType: artifact.mimeType,
+    aspectRatio: artifact.aspectRatio,
+    imageSize: artifact.imageSize,
+    imageModel: artifact.imageModel,
+    svgContent: artifact.svgContent,
+    marks: artifact.marks,
+    textLayers: artifact.textLayers,
   };
+}
+
+function hasArtifactBody(artifact: ArtifactItem): boolean {
+  return Boolean(
+    artifact.content.trim() ||
+      artifact.imageUrl ||
+      artifact.svgContent ||
+      (artifact.slides && artifact.slides.length > 0)
+  );
 }
 
 export function recordArtifactVersionSnapshot(
@@ -943,12 +993,12 @@ export function recordArtifactVersionSnapshot(
   const prevHistory =
     previous.versions && previous.versions.length > 0
       ? previous.versions
-      : previous.content.trim()
+      : hasArtifactBody(previous)
       ? [toArtifactSnapshot(previous)]
       : [];
 
   const merged = [...prevHistory];
-  if (previous.content.trim() && !merged.some((v) => v.version === previous.version)) {
+  if (hasArtifactBody(previous) && !merged.some((v) => v.version === previous.version)) {
     merged.push(toArtifactSnapshot(previous));
   }
   const withoutNextDup = merged.filter((v) => v.version !== next.version);
@@ -973,7 +1023,17 @@ export function restoreArtifactVersionSnapshot(
     kind: snapshot.kind,
     content: snapshot.content,
     slides: snapshot.slides,
+    slideTheme: snapshot.slideTheme,
     tableData: snapshot.tableData,
+    imageUrl: snapshot.imageUrl,
+    secondaryImageUrl: snapshot.secondaryImageUrl,
+    mimeType: snapshot.mimeType,
+    aspectRatio: snapshot.aspectRatio,
+    imageSize: snapshot.imageSize,
+    imageModel: snapshot.imageModel,
+    svgContent: snapshot.svgContent,
+    marks: snapshot.marks,
+    textLayers: snapshot.textLayers,
     version: snapshot.version,
     updatedAt: `Restored v${snapshot.version}`,
     versions: artifact.versions,
@@ -1087,7 +1147,26 @@ export function buildUpdatedLiveArtifact(params: {
 
   let nextArtifact: ArtifactItem;
 
-  if (
+  if (plannedArtifact.kind === 'image' || existingArtifact?.kind === 'image') {
+    nextArtifact = {
+      ...plannedArtifact,
+      title: existingArtifact?.kind === 'image' ? existingArtifact.title : cleanTitle,
+      kind: 'image',
+      content: formattedContent,
+      slides: undefined,
+      tableData: undefined,
+      imageUrl: plannedArtifact.imageUrl ?? existingArtifact?.imageUrl,
+      secondaryImageUrl: plannedArtifact.secondaryImageUrl ?? existingArtifact?.secondaryImageUrl,
+      maskDataUrl: plannedArtifact.maskDataUrl,
+      mimeType: plannedArtifact.mimeType ?? existingArtifact?.mimeType,
+      aspectRatio: plannedArtifact.aspectRatio ?? existingArtifact?.aspectRatio,
+      imageSize: plannedArtifact.imageSize ?? existingArtifact?.imageSize,
+      imageModel: plannedArtifact.imageModel ?? existingArtifact?.imageModel,
+      svgContent: plannedArtifact.svgContent ?? existingArtifact?.svgContent,
+      marks: plannedArtifact.marks ?? existingArtifact?.marks,
+      textLayers: plannedArtifact.textLayers ?? existingArtifact?.textLayers,
+    };
+  } else if (
     parsedSlides &&
     parsedSlides.length > 0 &&
     (plannedArtifact.kind === 'slides' ||
@@ -1459,8 +1538,13 @@ export function extractPreviewableMarkup(markdown: string): { kind: 'html' | 'sv
 
 export function buildUniqueCanvasLibraryFilename(
   title: string,
-  existingFiles: Pick<LibraryFile, 'name'>[]
+  existingFiles: Pick<LibraryFile, 'name'>[],
+  extensionWithDot = '.md',
+  tag = 'Canvas'
 ): string {
+  const normalizedExt = extensionWithDot.startsWith('.')
+    ? extensionWithDot
+    : `.${extensionWithDot}`;
   const cleanedTitle = processWorkspaceTitle(title || 'Orbit Canvas Artifact', {
     maxLength: 48,
   });
@@ -1472,16 +1556,16 @@ export function buildUniqueCanvasLibraryFilename(
   const base = sanitized || 'Orbit Canvas Artifact';
   const existingNames = new Set(existingFiles.map((f) => f.name.trim().toLowerCase()));
 
-  const primary = `${base} (Canvas).md`;
+  const primary = `${base} (${tag})${normalizedExt}`;
   if (!existingNames.has(primary.toLowerCase())) {
     return primary;
   }
 
   let suffix = 2;
-  while (existingNames.has(`${base} (Canvas ${suffix}).md`.toLowerCase())) {
+  while (existingNames.has(`${base} (${tag} ${suffix})${normalizedExt}`.toLowerCase())) {
     suffix += 1;
   }
-  return `${base} (Canvas ${suffix}).md`;
+  return `${base} (${tag} ${suffix})${normalizedExt}`;
 }
 
 export function buildMailtoHref(

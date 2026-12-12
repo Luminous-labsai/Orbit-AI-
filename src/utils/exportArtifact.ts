@@ -1294,13 +1294,54 @@ export function buildArtifactPdfBytes(artifact: ArtifactItem): Uint8Array {
   return out;
 }
 
-export type ExportArtifactFormat = 'markdown' | 'docx' | 'csv' | 'xlsx' | 'pptx' | 'pdf';
+export type ExportArtifactFormat =
+  | 'markdown'
+  | 'docx'
+  | 'csv'
+  | 'xlsx'
+  | 'pptx'
+  | 'pdf'
+  | 'svg'
+  | 'png'
+  | 'jpg';
+
+export function exportDataUrlToFile(dataUrl: string, filename: string): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || !dataUrl) {
+    return false;
+  }
+  try {
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function exportArtifactToFile(
   artifact: ArtifactItem,
   format: ExportArtifactFormat
 ): { filename: string; success: boolean } {
   const baseName = artifact.title.replace(/[^a-zA-Z0-9_\-\s]/g, '').trim() || 'Orbit-Artifact';
+  if (format === 'svg') {
+    const filename = `${baseName}.svg`;
+    const svg = artifact.svgContent || '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"/>';
+    const success = downloadBlob(filename, svg, 'image/svg+xml;charset=utf-8');
+    return { filename, success };
+  }
+
+  if (format === 'png' || format === 'jpg') {
+    const ext = format === 'jpg' ? 'jpg' : 'png';
+    const filename = `${baseName}.${ext}`;
+    if (!artifact.imageUrl) return { filename, success: false };
+    const success = exportDataUrlToFile(artifact.imageUrl, filename);
+    return { filename, success };
+  }
+
   if (format === 'markdown') {
     const filename = `${baseName}.md`;
     const content = formatArtifactAsMarkdown(artifact);

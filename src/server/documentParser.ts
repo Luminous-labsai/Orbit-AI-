@@ -272,6 +272,8 @@ export function buildGeminiRequestFromBody(params: {
   useTaskHistory?: boolean;
   recentTasksContext?: string;
   canvasRequested?: boolean;
+  executionMode?: 'chat' | 'agent';
+  personalizationInstruction?: string;
 }): {
   systemInstruction: string;
   contents: GeminiContentTurn[];
@@ -295,16 +297,24 @@ export function buildGeminiRequestFromBody(params: {
     useTaskHistory = true,
     recentTasksContext,
     canvasRequested = false,
+    executionMode,
+    personalizationInstruction,
   } = params;
 
+  const hasRichArtifactOrWrite =
+    attachedDocuments.length > 0 ||
+    attachedSources.length > 0 ||
+    Boolean(activeArtifact) ||
+    Boolean(canvasRequested) ||
+    Boolean(matchedWriteAppId) ||
+    Boolean(liveAppContext.trim());
+
   const isCasualTurn =
-    isCasualConversationPrompt(prompt) &&
-    attachedDocuments.length === 0 &&
-    attachedSources.length === 0 &&
-    !activeArtifact &&
-    !canvasRequested &&
-    !matchedWriteAppId &&
-    !liveAppContext.trim();
+    executionMode === 'chat'
+      ? !hasRichArtifactOrWrite
+      : executionMode === 'agent'
+      ? false
+      : isCasualConversationPrompt(prompt) && !hasRichArtifactOrWrite;
 
   const activeArtifactBlock = activeArtifact
     ? [
@@ -345,6 +355,9 @@ export function buildGeminiRequestFromBody(params: {
     `Active mode: ${mode}.`,
     toneDirective,
     conversationalBehaviorDirective,
+    personalizationInstruction?.trim()
+      ? `Workspace Personalization & User Context (apply naturally without announcing these rules):\n${personalizationInstruction.trim().slice(0, 5000)}`
+      : '',
     specialistInstruction || '',
     allSourceNames.length > 0
       ? `Attached workspace context files: ${allSourceNames.join(', ')}. Inspect and quote exact facts, figures, or rules from any provided file contents or inline documents below.`
@@ -362,6 +375,9 @@ export function buildGeminiRequestFromBody(params: {
       : '',
     activeArtifactBlock,
     liveAppContext,
+    !isCasualTurn
+      ? 'Clarification option tag: If and ONLY IF the user request is a broad open-ended build/research prompt where essential direction (audience, scope, or format) is missing and asking first saves wasted work, ask 1 crisp question and append a single tag [ORBIT_CLARIFY]{"question":"...","multiSelect":false,"options":[{"label":"Option 1","description":"Short context"},{"label":"Option 2","description":"Short context"}]}[/ORBIT_CLARIFY] at the end. When requirements are clear, proceed directly without emitting that tag.'
+      : '',
     'Follow all user-requested steps, numbering, and constraints in strict sequence. If the user explicitly instructs you not to write custom code (or specifies "without writing custom code"), obey strictly and omit code blocks/scripts.',
     'When external research or web tools (`web_search`, `fetch_webpage`, `lookup_cbn_exchange_rate`) are available and the request involves current laws, tax statutes, regulatory rates, or historical exchange rates, actively run `web_search` on the specific legal/regulatory rules (and `fetch_webpage` on relevant direct publisher articles if needed) plus `lookup_cbn_exchange_rate` for historical FX rates rather than relying on memory. Batch independent `lookup_cbn_exchange_rate` and `web_search` calls together in parallel (avoid repeating redundant searches) so research completes cleanly in 1–2 rounds.',
     'When performing financial, accounting, or tax reconciliations, maintain one consistent valuation basis across all sections (clearly separating accrual/invoice base from cash receipts and FX/bank charges), and actively use `calculate` and a single final `reconcile_ledger` call once all line items are classified so every itemized row sums exactly to the reported totals (`Net Taxable Profit = Adjusted Gross Revenue - Total Allowable Deductions`, with Eliminated Transfers and Disallowed Expenses excluded).',

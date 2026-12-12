@@ -13,8 +13,10 @@ import {
   FileDown,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   FolderPlus,
   History,
+  Image as ImageIcon,
   Loader2,
   Monitor,
   Play,
@@ -29,8 +31,18 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { ArtifactItem, IntegrationItem } from '../types/orbit';
-import { MarkdownRenderer, ScrollableTableWrapper, renderInlineMarkdown } from './MarkdownRenderer';
+import {
+  ActiveWorkspaceTask,
+  ArtifactItem,
+  ChatMessage,
+  IntegrationItem,
+  LibraryFile,
+} from '../types/orbit';
+import { DesignCanvasView, type ImageEditSubmitPayload } from './DesignCanvasView';
+import { SlidesStudioView } from './SlidesStudioView';
+import { SpreadsheetStudioView } from './SpreadsheetStudioView';
+import { TaskComputerView } from './TaskComputerView';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import {
   extractPreviewableMarkup,
   extractPrimaryCodeBlock,
@@ -56,11 +68,21 @@ function formatArtifactUpdatedLabel(updatedAt: string, isRevising: boolean): str
 
 interface ArtifactCanvasPaneProps {
   artifact: ArtifactItem;
+  allArtifacts?: ArtifactItem[];
+  artifactsById?: Record<string, ArtifactItem>;
+  messages?: ChatMessage[];
+  activeTask?: ActiveWorkspaceTask;
+  libraryFiles?: LibraryFile[];
+  activeSubView?: 'deliverable' | 'computer';
+  onChangeSubView?: (tab: 'deliverable' | 'computer') => void;
+  onSelectArtifact?: (artifactId: string) => void;
+  onOpenSourceFile?: (filename: string) => void;
   integrations?: IntegrationItem[];
   isRevising?: boolean;
   showInlineRevision?: boolean;
   onUpdateArtifact: (updated: ArtifactItem) => void;
   onReviseArtifact: (instruction: string) => void;
+  onReviseImageArtifact?: (payload: ImageEditSubmitPayload) => Promise<void> | void;
   onSaveToLibrary: (artifact: ArtifactItem) => void;
   onShareArtifact?: (artifact: ArtifactItem, target?: string) => void;
   onOpenIntegrations?: () => void;
@@ -71,11 +93,21 @@ interface ArtifactCanvasPaneProps {
 
 export function ArtifactCanvasPane({
   artifact,
+  allArtifacts = [],
+  artifactsById,
+  messages = [],
+  activeTask,
+  libraryFiles = [],
+  activeSubView,
+  onChangeSubView,
+  onSelectArtifact,
+  onOpenSourceFile,
   integrations = [],
   isRevising = false,
   showInlineRevision = true,
   onUpdateArtifact,
   onReviseArtifact,
+  onReviseImageArtifact,
   onSaveToLibrary,
   onShareArtifact,
   onOpenIntegrations,
@@ -86,7 +118,6 @@ export function ArtifactCanvasPane({
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(artifact.content);
   const [copied, setCopied] = useState(false);
-  const [slideIndex, setSlideIndex] = useState(0);
   const [revisionInput, setRevisionInput] = useState('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState<'gdocs' | 'notion' | null>(null);
@@ -103,8 +134,15 @@ export function ArtifactCanvasPane({
   const [showHtmlPreview, setShowHtmlPreview] = useState(true);
   const [previewViewport, setPreviewViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
+  const [localSubView, setLocalSubView] = useState<'deliverable' | 'computer'>('deliverable');
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const versionMenuRef = useRef<HTMLDivElement>(null);
+
+  const effectiveSubView = activeSubView ?? localSubView;
+  const setSubView = (next: 'deliverable' | 'computer') => {
+    setLocalSubView(next);
+    onChangeSubView?.(next);
+  };
 
   const slides = artifact.slides ?? [];
   const primaryCodeBlock = extractPrimaryCodeBlock(artifact.content);
@@ -112,7 +150,6 @@ export function ArtifactCanvasPane({
   const versions = artifact.versions && artifact.versions.length > 0 ? artifact.versions : [];
 
   useEffect(() => {
-    setSlideIndex(0);
     setSandboxOutput(null);
     setShowHtmlPreview(true);
     setPreviewViewport('desktop');
@@ -122,41 +159,10 @@ export function ArtifactCanvasPane({
   }, [artifact.id]);
 
   useEffect(() => {
-    if (artifact.kind !== 'slides' || slides.length <= 1) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable ||
-          target.tagName === 'SELECT')
-      ) {
-        return;
-      }
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        setSlideIndex((i) => Math.max(0, i - 1));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        setSlideIndex((i) => Math.min(slides.length - 1, i + 1));
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [artifact.kind, slides.length]);
-
-  useEffect(() => {
     if (!isEditing) {
       setEditDraft(artifact.content);
     }
   }, [artifact.content, isEditing]);
-
-  useEffect(() => {
-    if (slides.length > 0 && slideIndex >= slides.length) {
-      setSlideIndex(slides.length - 1);
-    }
-  }, [slides.length, slideIndex]);
 
   useEffect(() => {
     if (!exportMenuOpen && !versionMenuOpen) return;
@@ -279,6 +285,31 @@ export function ArtifactCanvasPane({
     onShareArtifact?.(artifact, `Markdown (.md): ${filename}`);
   };
 
+  const handleExportImage = async (format: 'png' | 'jpg' | 'svg') => {
+    setExportMenuOpen(false);
+    const safeName =
+      artifact.title.replace(/[^a-zA-Z0-9_\-\s]/g, '').trim() || 'Orbit-Design';
+    if (format === 'svg') {
+      const { exportArtifactToFile } = await import('../utils/exportArtifact');
+      const { filename } = exportArtifactToFile(artifact, 'svg');
+      onNotify?.('Exported SVG artwork', `${filename} downloaded`);
+      onShareArtifact?.(artifact, `SVG (.svg): ${filename}`);
+      return;
+    }
+    if (!artifact.imageUrl) return;
+    const { compositeDesignImageToDataUrl } = await import('../utils/canvasDesign');
+    const { exportDataUrlToFile } = await import('../utils/exportArtifact');
+    const composited = await compositeDesignImageToDataUrl({
+      imageUrl: artifact.imageUrl,
+      textLayers: artifact.textLayers,
+      format: format === 'jpg' ? 'jpeg' : 'png',
+    });
+    const filename = `${safeName}.${format}`;
+    exportDataUrlToFile(composited, filename);
+    onNotify?.(`Exported ${format.toUpperCase()} image`, `${filename} downloaded`);
+    onShareArtifact?.(artifact, `${format.toUpperCase()} (.${format}): ${filename}`);
+  };
+
   const handleExportGoogleDocs = async () => {
     setExportBusy('gdocs');
     try {
@@ -379,6 +410,8 @@ export function ArtifactCanvasPane({
 
   const renderKindIcon = () => {
     switch (artifact.kind) {
+      case 'image':
+        return <ImageIcon className="h-4 w-4 text-orbit-teal" />;
       case 'slides':
         return <Presentation className="h-4 w-4 text-orbit-purple" />;
       case 'table':
@@ -390,8 +423,12 @@ export function ArtifactCanvasPane({
     }
   };
 
-  const activeSlide = slides[Math.min(slideIndex, Math.max(0, slides.length - 1))];
   const hasEmbeddedPipeTable = /^\|[^\n]+\|\s*$/m.test(artifact.content);
+  const effectiveArtifactList =
+    allArtifacts.length > 0
+      ? allArtifacts
+      : Object.values(artifactsById ?? {});
+  const showComputerToggle = Boolean(activeTask || messages.length > 0 || effectiveArtifactList.length > 0);
 
   return (
     <section
@@ -630,6 +667,56 @@ export function ArtifactCanvasPane({
                   Direct Export Formats
                 </div>
 
+                {artifact.kind === 'image' && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExportImage('png')}
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-teal-soft text-orbit-teal">
+                        <ImageIcon className="h-3.5 w-3.5" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-semibold">PNG Image (.png)</div>
+                        <div className="text-[11px] text-orbit-muted-2">Lossless with text layers</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExportImage('jpg')}
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-lavender text-orbit-purple">
+                        <ImageIcon className="h-3.5 w-3.5" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-semibold">JPEG Image (.jpg)</div>
+                        <div className="text-[11px] text-orbit-muted-2">Compact photo format</div>
+                      </div>
+                    </button>
+                    {artifact.svgContent && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleExportImage('svg')}
+                        className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-orbit-ink hover:bg-orbit-subtle"
+                      >
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orbit-blue-soft text-orbit-blue-text">
+                          <Code2 className="h-3.5 w-3.5" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-semibold">Vector SVG (.svg)</div>
+                          <div className="text-[11px] text-orbit-muted-2">Scalable editable vector</div>
+                        </div>
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-orbit-border-soft" />
+                  </>
+                )}
+
                 <button
                   type="button"
                   role="menuitem"
@@ -815,6 +902,26 @@ export function ArtifactCanvasPane({
             <FolderPlus className="h-4 w-4" />
           </button>
 
+          {showComputerToggle && (
+            <button
+              type="button"
+              onClick={() =>
+                setSubView(effectiveSubView === 'computer' ? 'deliverable' : 'computer')
+              }
+              aria-pressed={effectiveSubView === 'computer'}
+              aria-label="Toggle Task Files and Agent Computer"
+              title="View all task files and agent computer execution trace"
+              className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 sm:text-[12px] ${
+                effectiveSubView === 'computer'
+                  ? 'bg-orbit-lavender text-orbit-lavender-text'
+                  : 'text-orbit-ink-secondary hover:bg-orbit-pill hover:text-orbit-ink'
+              }`}
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-orbit-teal" />
+              <span className="hidden md:inline">Files</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onClose}
@@ -826,9 +933,69 @@ export function ArtifactCanvasPane({
         </div>
       </div>
 
+      {/* Multi-Artifact Task Switcher Strip */}
+      {effectiveSubView === 'deliverable' && effectiveArtifactList.length > 1 && onSelectArtifact && (
+        <div
+          aria-label="Task deliverables switcher"
+          className="flex items-center gap-1.5 overflow-x-auto border-b border-orbit-border-soft bg-orbit-surface-soft/50 px-3 py-1.5 sm:px-4"
+        >
+          <span className="shrink-0 text-[10.5px] font-semibold tracking-wide text-orbit-muted-2 uppercase">
+            Outputs ({effectiveArtifactList.length})
+          </span>
+          {effectiveArtifactList.map((item) => {
+            const isActiveItem = item.id === artifact.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectArtifact(item.id)}
+                className={`inline-flex max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
+                  isActiveItem
+                    ? 'border-orbit-teal/50 bg-orbit-teal-soft text-orbit-teal'
+                    : 'border-orbit-border bg-orbit-surface text-orbit-ink-secondary hover:bg-orbit-subtle hover:text-orbit-ink'
+                }`}
+              >
+                <span className="truncate">{item.title}</span>
+                <span className="font-mono text-[10px] opacity-70">v{item.version}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Artifact Body */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-5">
-        {isEditing ? (
+      <div
+        className={`flex-1 ${
+          effectiveSubView === 'deliverable' && artifact.kind === 'image' && !isEditing
+            ? 'flex min-h-0 flex-col overflow-hidden'
+            : 'overflow-y-auto p-4 sm:p-5'
+        }`}
+      >
+        {effectiveSubView === 'computer' ? (
+          <TaskComputerView
+            messages={messages}
+            artifactsById={artifactsById ?? { [artifact.id]: artifact }}
+            activeArtifact={artifact}
+            activeTask={
+              activeTask ?? {
+                id: 'active-computer',
+                title: artifact.title,
+                category: 'Task',
+                sourcesCount: 0,
+                requiresReview: false,
+                steps: [],
+                reviewSummary: '',
+              }
+            }
+            libraryFiles={libraryFiles}
+            onSelectArtifact={(id) => {
+              onSelectArtifact?.(id);
+              setSubView('deliverable');
+            }}
+            onOpenSourceFile={onOpenSourceFile}
+            onSaveArtifactToLibrary={onSaveToLibrary}
+          />
+        ) : isEditing ? (
           <div className="flex h-full min-h-[340px] flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orbit-border bg-orbit-surface-soft px-3 py-2">
               <span className="text-[12px] font-medium text-orbit-muted">
@@ -865,111 +1032,36 @@ export function ArtifactCanvasPane({
               className="min-h-[300px] w-full flex-1 resize-none rounded-xl border border-orbit-border bg-orbit-surface-soft p-4 font-mono text-[13px] leading-relaxed text-orbit-ink focus:border-orbit-teal focus:outline-none"
             />
           </div>
-        ) : artifact.kind === 'slides' && activeSlide ? (
-          <div className="space-y-4">
-            {/* Slide Deck Card */}
-            <div className="flex min-h-[260px] flex-col justify-between rounded-2xl border border-orbit-border bg-gradient-to-br from-orbit-surface to-orbit-lavender-soft p-6 shadow-xs">
-              <div>
-                <div className="text-[11.5px] font-semibold tracking-wide text-orbit-lavender-accent">
-                  {activeSlide.kicker}
-                </div>
-                <h3 className="mt-2 text-[20px] font-semibold tracking-tight text-orbit-ink">
-                  {activeSlide.title}
-                </h3>
-                <ul className="mt-4 space-y-2.5">
-                  {activeSlide.bullets.map((b, i) => (
-                    <li
-                      key={i}
-                      className="flex items-start gap-2.5 text-[13.5px] leading-relaxed text-orbit-ink-secondary"
-                    >
-                      <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-orbit-teal" />
-                      <span>{renderInlineMarkdown(b)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {activeSlide.note && (
-                <div className="mt-5 border-t border-orbit-border-soft pt-3 text-[12px] text-orbit-muted-2">
-                  Speaker note: {renderInlineMarkdown(activeSlide.note)}
-                </div>
-              )}
-            </div>
-
-            {/* Slide Navigation */}
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                disabled={slideIndex === 0}
-                onClick={() => setSlideIndex((i) => Math.max(0, i - 1))}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border px-3 py-1.5 text-[12.5px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                <span>Prev</span>
-              </button>
-
-              <div className="flex items-center gap-1.5">
-                {slides.map((s, idx) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    aria-label={`Go to slide ${idx + 1}`}
-                    onClick={() => setSlideIndex(idx)}
-                    className={`h-2 rounded-full transition-all ${
-                      idx === slideIndex
-                        ? 'w-5 bg-orbit-cta'
-                        : 'w-2 bg-orbit-border-strong hover:bg-orbit-subtle-ink'
-                    }`}
-                  />
-                ))}
-              </div>
-
-              <button
-                type="button"
-                disabled={slideIndex >= slides.length - 1}
-                onClick={() =>
-                  setSlideIndex((i) => Math.min(slides.length - 1, i + 1))
-                }
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orbit-border px-3 py-1.5 text-[12.5px] font-medium text-orbit-ink-secondary hover:bg-orbit-subtle disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <span>Next</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        ) : artifact.kind === 'table' && hasEmbeddedPipeTable ? (
-          <MarkdownRenderer content={artifact.content} />
-        ) : artifact.kind === 'table' && artifact.tableData ? (
-          <ScrollableTableWrapper>
-            <table className="w-full border-collapse text-left text-[12.5px] sm:text-[13px]">
-              <thead className="bg-orbit-surface-soft text-orbit-ink-secondary">
-                <tr>
-                  {artifact.tableData.headers.map((h, i) => (
-                    <th
-                      key={i}
-                      className="border-b border-orbit-border-soft px-2.5 py-2 font-semibold sm:px-3.5 sm:py-2.5"
-                    >
-                      {renderInlineMarkdown(h)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-orbit-border-subtle">
-                {artifact.tableData.rows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-orbit-surface-soft/60">
-                    {row.map((cell, cIdx) => (
-                      <td
-                        key={cIdx}
-                        className="px-2.5 py-2 text-orbit-ink-body sm:px-3.5 sm:py-2.5"
-                      >
-                        {renderInlineMarkdown(cell)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </ScrollableTableWrapper>
+        ) : artifact.kind === 'image' ? (
+          <DesignCanvasView
+            artifact={artifact}
+            libraryFiles={libraryFiles}
+            isRevising={isRevising}
+            onUpdateArtifact={onUpdateArtifact}
+            onSubmitImageEdit={async (payload) => {
+              if (onReviseImageArtifact) {
+                await onReviseImageArtifact(payload);
+              } else {
+                onReviseArtifact(payload.instruction);
+              }
+            }}
+            onNotify={onNotify}
+            supabaseToken={supabaseToken}
+          />
+        ) : artifact.kind === 'slides' && slides.length > 0 ? (
+          <SlidesStudioView
+            artifact={artifact}
+            onUpdateArtifact={onUpdateArtifact}
+            onNotify={onNotify}
+          />
+        ) : artifact.kind === 'table' && (hasEmbeddedPipeTable || artifact.tableData) ? (
+          <SpreadsheetStudioView
+            artifact={artifact}
+            onUpdateArtifact={onUpdateArtifact}
+            onExportCsv={() => void handleExportCsv()}
+            onExportXlsx={() => void handleExportXlsx()}
+            onNotify={onNotify}
+          />
         ) : showHtmlPreview && previewableMarkup ? (
           <div className="overflow-hidden rounded-xl border border-orbit-border bg-orbit-surface-soft">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-orbit-border-soft bg-orbit-surface px-3 py-1.5 text-[11px] font-medium text-orbit-muted">
@@ -1096,8 +1188,8 @@ export function ArtifactCanvasPane({
         )}
       </div>
 
-      {/* Inline Revision Input (Claude Canvas style) */}
-      {showInlineRevision && (
+      {/* Inline Revision Input (Claude Canvas style, omitted for image Design View which has its own bottom spatial composer) */}
+      {showInlineRevision && artifact.kind !== 'image' && (
         <form
           onSubmit={handleRevisionSubmit}
           className="border-t border-orbit-border-soft bg-orbit-surface-soft/70 p-3"

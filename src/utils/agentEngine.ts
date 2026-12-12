@@ -12,8 +12,12 @@ import type {
   SwarmSubAgent,
   ToolCallItem,
 } from '../types/orbit.ts';
+import type { OrbitEngineSettings } from '../types/orbitEngine.ts';
+import { shouldActivateAgentPlanning } from './orbitEngine.ts';
+import { isImageDesignPrompt } from './canvasDesign.ts';
 import { selectSwarmRoster } from './swarmRoster.ts';
 import { processWorkspaceTitle } from './workspaceMemory.ts';
+import { deriveIntroNarration } from './manusTimeline.ts';
 
 export interface MarkdownBlock {
   type: 'heading' | 'paragraph' | 'list' | 'ordered-list' | 'blockquote' | 'hr' | 'code' | 'table';
@@ -293,6 +297,7 @@ export function isCasualConversationPrompt(prompt: string): boolean {
     return false;
   }
   const hasTaskOrToolCue =
+    isImageDesignPrompt(clean) ||
     /\b(search|web|latest|news|current|price|pricing|weather|research|compare|benchmark|file|pdf|docx|xlsx|csv|slide|deck|table|code|script|typescript|javascript|python|sql|bash|html|svg|canvas|slack|gmail|email|google\s*docs?|notion|calendar|drive|summarize|analyze|audit|draft|write\s+a\s+|create\s+a\s+|build\s+a\s+)\b/i.test(
       lower
     );
@@ -320,7 +325,8 @@ export function shouldCreateCanvasArtifact(
   if (!clean) return false;
 
   return (
-    /\b(open|use|create|make|put|move|send|show|render|build|write|draft|save|edit|update|revise|start|generate|turn\s+(?:this|that|it))\b[^.!?\n]*\bcanvas\b/i.test(
+    isImageDesignPrompt(clean) ||
+    /\b(open|use|create|make|put|move|send|show|render|build|write|draft|save|edit|update|revise|start|generate|prepare|turn\s+(?:this|that|it))\b[^.!?\n]*\bcanvas\b/i.test(
       clean
     ) ||
     /\b(?:in|on|to|into|with|using)\s+(?:the\s+|a\s+)?canvas\b/i.test(clean) ||
@@ -338,7 +344,10 @@ export function wantsImmediateCanvasSwitch(
   if (canvasMode) return true;
   const clean = prompt.trim();
   if (!clean) return false;
-  return /\b(open|switch\s+to|use|launch)\s+(?:in\s+|the\s+|a\s+)?canvas\b/i.test(clean);
+  return (
+    isImageDesignPrompt(clean) ||
+    /\b(open|switch\s+to|use|launch)\s+(?:in\s+|the\s+|a\s+)?canvas\b/i.test(clean)
+  );
 }
 
 export interface PlannedAgentTurn {
@@ -360,6 +369,7 @@ export function planAgentTurn(params: {
   existingArtifact?: ArtifactItem | null;
   responseTone?: 'Concise' | 'Balanced' | 'Detailed';
   canvasMode?: boolean;
+  routingPreference?: OrbitEngineSettings['routingPreference'];
 }): PlannedAgentTurn {
   const cleanPrompt = params.prompt.trim();
   if (!cleanPrompt) {
@@ -369,19 +379,32 @@ export function planAgentTurn(params: {
   const lower = cleanPrompt.toLowerCase();
   const sources = params.attachedSources;
   const createCanvas = shouldCreateCanvasArtifact(cleanPrompt, Boolean(params.canvasMode));
-  const isCasual =
+  const isStrictCasual =
     isCasualConversationPrompt(cleanPrompt) && sources.length === 0 && !createCanvas;
+  const planningGate = shouldActivateAgentPlanning({
+    prompt: cleanPrompt,
+    mode: params.mode,
+    attachedFilesCount: sources.length,
+    canvasRequested: createCanvas,
+    hasActiveArtifact: Boolean(params.existingArtifact),
+    routingPreference: params.routingPreference,
+  });
+  const isCasual = isStrictCasual || !planningGate.shouldPlan;
 
+  const wantsImageDesign =
+    isImageDesignPrompt(cleanPrompt) || params.existingArtifact?.kind === 'image';
   const wantsSlides =
-    /\b(slide|slides|deck|presentation)\b/.test(lower);
+    !wantsImageDesign && /\b(slide|slides|deck|presentation)\b/.test(lower);
   const prohibitsCode =
     /\b(?:without|no|don't|do\s+not|never|avoid)\s+(?:writing\s+|generating\s+|creating\s+|any\s+|custom\s+)*code\b/i.test(
       lower
     );
   const wantsMarkup =
+    !wantsImageDesign &&
     !prohibitsCode &&
     /\b(html|htm|svg|css|jsx|tsx)\b/.test(lower);
   const wantsCode =
+    !wantsImageDesign &&
     !prohibitsCode &&
     (wantsMarkup ||
       /\b(typescript|javascript|python|sql|bash|script|function|snippet|refactor|component|algorithm)\b|write\s+(a\s+|the\s+)?code\b|source\s+code/.test(
@@ -389,6 +412,7 @@ export function planAgentTurn(params: {
       ));
   const isComparisonRequest = /\b(compar\w*|matrix|vs\.?|benchmark)\b/.test(lower);
   const wantsTable =
+    !wantsImageDesign &&
     !wantsCode &&
     (isComparisonRequest ||
       /\btable\b/.test(lower) ||
@@ -412,7 +436,17 @@ export function planAgentTurn(params: {
 
   let artifact: ArtifactItem | undefined;
   if (createCanvas) {
-    if (wantsSlides) {
+    if (wantsImageDesign) {
+      artifact = {
+        id: artifactId,
+        title: shortTitle,
+        kind: 'image',
+        version,
+        updatedAt: 'Generating artwork...',
+        aspectRatio: params.existingArtifact?.aspectRatio ?? '1:1',
+        content: `Designing **${shortTitle}** in Design View...`,
+      };
+    } else if (wantsSlides) {
       artifact = {
         id: artifactId,
         title: shortTitle,
@@ -532,7 +566,9 @@ export function planAgentTurn(params: {
       ? "You're welcome! Let me know whenever you want to chat through an idea, inspect workspace files, or work on something in Canvas."
       : /bye|goodbye/i.test(lower)
       ? 'Catch you later! Feel free to jump back in whenever you need a hand.'
-      : "Hey! Doing great — happy to just chat, brainstorm, or jump into research, workspace files, connected apps, or Canvas whenever you need. What's on your mind?"
+      : isStrictCasual
+      ? "Hey! Doing great — happy to just chat, brainstorm, or jump into research, workspace files, connected apps, or Canvas whenever you need. What's on your mind?"
+      : `Here is a direct answer for **${cleanPrompt}** in chat mode without multi-step agent overhead. Ask a follow-up anytime or switch to Research / Canvas if you want deep analysis.`
     : !artifact
     ? tone === 'Concise'
       ? [
@@ -618,9 +654,17 @@ export function planAgentTurn(params: {
     : [
         {
           id: 'rs-offline-1',
-          label: 'Prompt & mode parsing',
+          label: 'Request analysis & workspace planning',
           detail: `${params.mode} mode (offline preview — configure GEMINI_API_KEY for live reasoning)`,
           status: 'completed',
+          subSteps: [
+            {
+              id: 'sub-offline-1',
+              text: 'Analyzed prompt goals and assembled workspace plan',
+              toolLabel: 'Creating plan & loading context',
+              toolKind: 'editor',
+            },
+          ],
         },
         ...(sources.length > 0
           ? [
@@ -629,6 +673,12 @@ export function planAgentTurn(params: {
                 label: 'Workspace file grounding',
                 detail: sources.join(', '),
                 status: 'completed' as const,
+                subSteps: sources.map((src, idx) => ({
+                  id: `sub-offline-file-${idx}`,
+                  text: `Extracted grounded context from ${src}`,
+                  toolLabel: `Reading ${src}`,
+                  toolKind: 'file' as const,
+                })),
               },
             ]
           : []),
@@ -639,10 +689,26 @@ export function planAgentTurn(params: {
                 label: 'Canvas artifact generation',
                 detail: `${artifact.kind} v${artifact.version}`,
                 status: 'completed' as const,
+                subSteps: [
+                  {
+                    id: `sub-offline-art`,
+                    text: `Formatted ${artifact.title} as an interactive ${artifact.kind}`,
+                    toolLabel: 'Orbit is using the text editor',
+                    toolKind: 'editor' as const,
+                  },
+                ],
               },
             ]
           : []),
       ];
+
+  const introNarration = deriveIntroNarration({
+    prompt: cleanPrompt,
+    mode: params.mode,
+    attachedSources: sources,
+    canvasMode: createCanvas,
+    isCasual,
+  });
 
   const assistantMessage: ChatMessage = {
     id: `msg-assistant-${Date.now()}`,
@@ -650,6 +716,7 @@ export function planAgentTurn(params: {
     content: responseText,
     timestamp: 'Just now',
     mode: params.mode,
+    introNarration,
     reasoningSummary: isCasual
       ? undefined
       : `Offline workspace preview (${params.mode} mode)${

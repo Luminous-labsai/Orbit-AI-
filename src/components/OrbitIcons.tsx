@@ -219,10 +219,16 @@ export function LibraryFileBadge({
   extension,
   name = '',
   typeLabel = '',
+  base64Data,
+  mimeType,
+  content,
 }: {
   extension: LibraryFile['extension'];
   name?: string;
   typeLabel?: string;
+  base64Data?: string;
+  mimeType?: string;
+  content?: string;
 }) {
   const lower = `${name} ${typeLabel}`.toLowerCase();
 
@@ -251,7 +257,28 @@ export function LibraryFileBadge({
       </div>
     );
   }
-  if (/\.(png|jpe?g|gif|webp|svg)\b/i.test(lower) || lower.includes('image')) {
+  if (
+    /\.(png|jpe?g|gif|webp|svg)\b/i.test(lower) ||
+    lower.includes('image') ||
+    Boolean(mimeType?.startsWith('image/'))
+  ) {
+    const thumbSrc = base64Data
+      ? `data:${mimeType || 'image/png'};base64,${base64Data}`
+      : mimeType === 'image/svg+xml' && content?.includes('<svg')
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(content)}`
+      : null;
+
+    if (thumbSrc) {
+      return (
+        <img
+          src={thumbSrc}
+          alt=""
+          aria-hidden="true"
+          className="h-8 w-8 shrink-0 rounded-lg border border-orbit-border object-cover shadow-xs"
+        />
+      );
+    }
+
     return (
       <div
         aria-hidden="true"

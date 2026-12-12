@@ -58,6 +58,16 @@ test('saveWorkspaceToStorage and loadWorkspaceFromStorage round-trip snapshots c
     profileSettings: { ...INITIAL_PROFILE_SETTINGS, fullName: 'Alex Rivera' },
     preferenceSettings: INITIAL_PREFERENCE_SETTINGS,
     notificationSettings: INITIAL_NOTIFICATION_SETTINGS,
+    tokenState: {
+      balance: 245_000,
+      monthlyLimit: 250_000,
+      totalUsed: 5_000,
+      totalInputTokens: 2_000,
+      totalOutputTokens: 3_000,
+      totalSaved: 400,
+      lastUpdatedAt: '2026-03-01T10:00:00Z',
+      history: [],
+    },
   });
 
   assert.equal(saveWorkspaceToStorage(snapshot, storage), true);
@@ -66,6 +76,7 @@ test('saveWorkspaceToStorage and loadWorkspaceFromStorage round-trip snapshots c
   const loaded = loadWorkspaceFromStorage(storage);
   assert.ok(loaded);
   assert.equal(loaded.profileSettings?.fullName, 'Alex Rivera');
+  assert.equal(loaded.tokenState?.balance, 245_000);
   assert.equal(loaded.sessionsByTabId?.[INITIAL_TABS[0].id]?.messages.length, 2);
   // Streaming flags are reset cleanly on save
   assert.equal(loaded.sessionsByTabId?.[INITIAL_TABS[0].id]?.messages[1]?.isStreaming, false);

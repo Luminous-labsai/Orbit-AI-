@@ -14,6 +14,13 @@ import type {
   WorkspaceTab,
 } from '../types/orbit.ts';
 
+const SEED_DESIGN_POSTER_V1_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1200" width="900" height="1200"><rect width="900" height="1200" fill="#F7F5F2"/><rect x="72" y="190" width="756" height="860" rx="32" fill="#FFFFFF" stroke="#E5E3DE" stroke-width="3"/><circle cx="450" cy="480" r="140" fill="none" stroke="#111111" stroke-width="18"/><circle cx="450" cy="480" r="44" fill="#111111"/><rect x="130" y="710" width="640" height="110" rx="20" fill="#FAF9F6" stroke="#E5E3DE" stroke-width="2"/><text x="166" y="762" fill="#111111" font-family="sans-serif" font-size="32" font-weight="700">Draft Monochrome Spec · v1</text><text x="166" y="798" fill="#6E6E6A" font-family="sans-serif" font-size="22">Baseline grid and neutral surface pass</text></svg>`;
+
+const SEED_DESIGN_POSTER_V2_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1200" width="900" height="1200"><defs><linearGradient id="seedBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#FAF9F6"/><stop offset="65%" stop-color="#F2F7F6"/><stop offset="100%" stop-color="#EDE9F8"/></linearGradient><linearGradient id="ringTeal" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#06B6D4"/><stop offset="100%" stop-color="#0D7A6F"/></linearGradient><linearGradient id="ringLav" x1="1" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#A855F7"/><stop offset="100%" stop-color="#6E56CF"/></linearGradient></defs><rect width="900" height="1200" fill="url(#seedBg)"/><circle cx="720" cy="240" r="180" fill="#0D7A6F" opacity="0.08"/><circle cx="180" cy="980" r="220" fill="#6E56CF" opacity="0.08"/><rect x="68" y="210" width="764" height="840" rx="36" fill="#FFFFFF" stroke="#E5E3DE" stroke-width="2.5"/><circle cx="450" cy="450" r="138" fill="none" stroke="url(#ringLav)" stroke-width="22"/><circle cx="450" cy="450" r="102" fill="none" stroke="url(#ringTeal)" stroke-width="18" stroke-dasharray="480 120"/><circle cx="450" cy="450" r="32" fill="#0F172A"/><circle cx="450" cy="450" r="11" fill="#FFFFFF"/><rect x="120" y="655" width="204" height="154" rx="22" fill="#FAF9F6" stroke="#E5E3DE" stroke-width="2"/><rect x="142" y="678" width="160" height="56" rx="14" fill="#FAF9F6" stroke="#E5E3DE"/><text x="142" y="766" fill="#111111" font-family="sans-serif" font-size="22" font-weight="700">Cream</text><text x="142" y="792" fill="#6E6E6A" font-family="monospace" font-size="18">#FAF9F6</text><rect x="348" y="655" width="204" height="154" rx="22" fill="#FAF9F6" stroke="#E5E3DE" stroke-width="2"/><rect x="370" y="678" width="160" height="56" rx="14" fill="#0D7A6F"/><text x="370" y="766" fill="#111111" font-family="sans-serif" font-size="22" font-weight="700">Orbit Teal</text><text x="370" y="792" fill="#6E6E6A" font-family="monospace" font-size="18">#0D7A6F</text><rect x="576" y="655" width="204" height="154" rx="22" fill="#FAF9F6" stroke="#E5E3DE" stroke-width="2"/><rect x="598" y="678" width="160" height="56" rx="14" fill="#EDE9F8" stroke="#6E56CF"/><text x="598" y="766" fill="#111111" font-family="sans-serif" font-size="22" font-weight="700">Lavender</text><text x="598" y="792" fill="#6E6E6A" font-family="monospace" font-size="18">#6E56CF</text><rect x="120" y="845" width="660" height="148" rx="24" fill="#0F172A"/><text x="156" y="905" fill="#FFFFFF" font-family="sans-serif" font-size="28" font-weight="700">Plus Jakarta Sans · Tabular Numerals</text><text x="156" y="948" fill="#2DD4BF" font-family="monospace" font-size="21">WCAG 4.5:1 Contrast Verified · Dual-Ring Mark</text></svg>`;
+
+const SEED_DESIGN_POSTER_V1_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(SEED_DESIGN_POSTER_V1_SVG)}`;
+const SEED_DESIGN_POSTER_V2_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(SEED_DESIGN_POSTER_V2_SVG)}`;
+
 export const INITIAL_TABS: WorkspaceTab[] = [
   { id: 'tab-orbit-main', title: 'Orbit', view: 'tasks' },
 ];
@@ -33,6 +40,59 @@ export const INITIAL_RECENT_TASKS: RecentTask[] = [
       'Schedule weekly Friday KPI check-ins with Growth and Product Marketing leads.',
     ],
     outputSources: ['Brand guidelines.pdf', 'Market research.xlsx', 'Slack #growth-ops'],
+    artifact: {
+      id: 'art-seed-q2-marketing',
+      title: 'Q2 Marketing Launch Plan',
+      kind: 'slides',
+      version: 2,
+      updatedAt: 'Today, 10:15 AM',
+      content:
+        '# Q2 Marketing Launch Plan\n\n- **Slide 1 — Executive Summary**: 6-week launch cadence balancing organic, partner co-marketing, and paid search.\n- **Slide 2 — Budget Shift**: Reallocate 18% display spend into developer tutorials and joint webinars.\n- **Slide 3 — Asset Kit Lock**: Finalize visual system by May 2 against Brand guidelines.pdf.\n- **Slide 4 — Weekly Cadence**: Friday KPI reviews measuring qualified workspace activations.',
+      slides: [
+        {
+          id: 'slide-q2-1',
+          kicker: '01 · Overview',
+          title: 'Q2 Launch Objectives & Guardrails',
+          bullets: [
+            'Target 35% quarter-over-quarter growth in qualified team workspaces.',
+            'Maintain a 15% experimentation reserve for high-converting launch channels.',
+            'Align messaging across organic content, partner campaigns, and paid search.',
+          ],
+          note: 'Grounded in Market research.xlsx and #growth-ops channel notes.',
+        },
+        {
+          id: 'slide-q2-2',
+          kicker: '02 · Allocation',
+          title: 'Channel Reallocation Strategy',
+          bullets: [
+            'Shift 18% from low-converting display placements into technical product tutorials.',
+            'Co-host 3 partner webinars targeting security-conscious enterprise ops teams.',
+            'Preserve high-intent brand search defense throughout May and June.',
+          ],
+          note: 'Projected CAC reduction of 22% based on Q1 cohort funnel efficiency.',
+        },
+        {
+          id: 'slide-q2-3',
+          kicker: '03 · Milestones',
+          title: 'Creative Kit & Launch Timeline',
+          bullets: [
+            'May 2: Lock launch visual identity using Brand guidelines.pdf surface tokens.',
+            'May 12: Publish interactive product tour and benchmark comparison matrix.',
+            'May 26: Kick off webinar series with joint partner distribution.',
+          ],
+        },
+        {
+          id: 'slide-q2-4',
+          kicker: '04 · Operating Rhythm',
+          title: 'Weekly Friday KPI Reviews',
+          bullets: [
+            'Track workspace trial-to-team conversion and weekly active retention.',
+            'Audit creative performance every Friday and deploy experiment reserve dynamically.',
+            'Circulate automated executive digests via Growth Leads review.',
+          ],
+        },
+      ],
+    },
   },
   {
     id: 'task-competitor',
@@ -48,6 +108,38 @@ export const INITIAL_RECENT_TASKS: RecentTask[] = [
       'Team-tier annual pricing clusters around $24–$30/seat with usage-based automation add-ons.',
     ],
     outputSources: ['Market research.xlsx', 'Customer interview notes.pdf', 'Web search'],
+    artifact: {
+      id: 'art-seed-competitor',
+      title: 'Workspace AI Competitor Matrix',
+      kind: 'table',
+      version: 1,
+      updatedAt: 'Yesterday',
+      content: [
+        '# Workspace AI Competitor Benchmark',
+        '',
+        '| Platform | Team Price (Annual) | Native Connectors | Pre-Send Approval Gate | Data Retention Default |',
+        '| --- | --- | --- | --- | --- |',
+        '| Orbit Workspace | $24 / seat / mo | 8 core + Composio MCP | Built-in default | Zero-training (12 mo) |',
+        '| Manus Workspace | $39 / seat / mo | 10 native | Manual prompt only | Enterprise opt-out |',
+        '| Claude Enterprise | $30 / seat / mo | 12 native | Partial tool confirm | Zero-training (Enterprise) |',
+        '| Notion AI | $28 / seat / mo | 9 native | Not supported | Workspace opt-out |',
+      ].join('\n'),
+      tableData: {
+        headers: [
+          'Platform',
+          'Team Price (Annual)',
+          'Native Connectors',
+          'Pre-Send Approval Gate',
+          'Data Retention Default',
+        ],
+        rows: [
+          ['Orbit Workspace', '$24 / seat / mo', '8 core + Composio MCP', 'Built-in default', 'Zero-training (12 mo)'],
+          ['Manus Workspace', '$39 / seat / mo', '10 native', 'Manual prompt only', 'Enterprise opt-out'],
+          ['Claude Enterprise', '$30 / seat / mo', '12 native', 'Partial tool confirm', 'Zero-training (Enterprise)'],
+          ['Notion AI', '$28 / seat / mo', '9 native', 'Not supported', 'Workspace opt-out'],
+        ],
+      },
+    },
   },
   {
     id: 'task-design-system',
@@ -56,13 +148,77 @@ export const INITIAL_RECENT_TASKS: RecentTask[] = [
     updatedAt: 'Nov 24, 2026',
     status: 'Completed',
     outputSummary:
-      'Audited Orbit workspace UI tokens against Brand guidelines.pdf and compiled 3 surface and accessibility adjustments for Q2.',
+      'Audited Orbit workspace UI tokens against Brand guidelines.pdf and compiled 3 surface and accessibility adjustments for Q2, along with a live Design View visual spec.',
     outputHighlights: [
       'Standardize warm alabaster sidebar surface (#F7F5F2) and 1px hairline border (#E5E3DE) across drawers.',
       'Pair Plus Jakarta Sans headings with tabular numerals on all dates, counts, and metric cells.',
       'Enforce 4.5:1 text contrast on lavender active states (#EDE9F8 background with #2E2348 text).',
     ],
     outputSources: ['Brand guidelines.pdf', 'Product roadmap.docx'],
+    artifact: {
+      id: 'art-seed-design-system',
+      title: 'Orbit 2.0 Token Specimen',
+      kind: 'image',
+      version: 2,
+      updatedAt: 'Nov 24, 2026',
+      aspectRatio: '3:4',
+      imageSize: '1K',
+      imageModel: 'Design View Seed',
+      content:
+        'Generated **Orbit 2.0 Token Specimen** (`3:4`) in **Design View** highlighting Warm Cream (`#FAF9F6`), Orbit Teal (`#0D7A6F`), and Focus Lavender (`#6E56CF`). Use **Mark**, **Mask**, **Text**, **Remove BG**, **SVG**, or **Compare** against `v1`.',
+      imageUrl: SEED_DESIGN_POSTER_V2_URL,
+      svgContent: SEED_DESIGN_POSTER_V2_SVG,
+      mimeType: 'image/svg+xml',
+      textLayers: [
+        {
+          id: 'txt-seed-orbit-1',
+          text: 'ORBIT 2.0 SYSTEM',
+          xPercent: 50,
+          yPercent: 8.5,
+          fontSize: 28,
+          color: '#111111',
+          fontWeight: 'bold',
+          fontFamily: 'sans',
+        },
+      ],
+      versions: [
+        {
+          version: 1,
+          title: 'Orbit 2.0 Token Specimen',
+          kind: 'image',
+          content: 'Monochrome wireframe token layout pass (v1).',
+          updatedAt: 'Draft v1',
+          aspectRatio: '3:4',
+          imageSize: '1K',
+          imageUrl: SEED_DESIGN_POSTER_V1_URL,
+          svgContent: SEED_DESIGN_POSTER_V1_SVG,
+        },
+        {
+          version: 2,
+          title: 'Orbit 2.0 Token Specimen',
+          kind: 'image',
+          content:
+            'Generated **Orbit 2.0 Token Specimen** (`3:4`) in **Design View** highlighting Warm Cream (`#FAF9F6`), Orbit Teal (`#0D7A6F`), and Focus Lavender (`#6E56CF`).',
+          updatedAt: 'Color token pass',
+          aspectRatio: '3:4',
+          imageSize: '1K',
+          imageUrl: SEED_DESIGN_POSTER_V2_URL,
+          svgContent: SEED_DESIGN_POSTER_V2_SVG,
+          textLayers: [
+            {
+              id: 'txt-seed-orbit-1',
+              text: 'ORBIT 2.0 SYSTEM',
+              xPercent: 50,
+              yPercent: 8.5,
+              fontSize: 28,
+              color: '#111111',
+              fontWeight: 'bold',
+              fontFamily: 'sans',
+            },
+          ],
+        },
+      ],
+    },
   },
 ];
 
@@ -294,6 +450,19 @@ export const INITIAL_LIBRARY_FILES: LibraryFile[] = [
       '- Automated Scheduled Digests: 64% weekly active usage target',
     ].join('\n'),
   },
+  {
+    id: 'file-orbit-token-svg',
+    name: 'Orbit Design Token Card.svg',
+    typeLabel: 'SVG Image',
+    extension: 'Other',
+    addedDate: 'Nov 28, 2026',
+    location: 'In workspace',
+    sizeLabel: '48 KB',
+    mimeType: 'image/svg+xml',
+    summary:
+      'Editable vector design specimen for the Orbit 2.0 Dual-Ring System showing Warm Cream, Orbit Teal, and Focus Lavender tokens.',
+    content: SEED_DESIGN_POSTER_V2_SVG,
+  },
 ];
 
 export const INITIAL_INTEGRATIONS: IntegrationItem[] = [
@@ -479,6 +648,13 @@ export const INITIAL_PREFERENCE_SETTINGS: PreferenceSettings = {
   keyboardShortcuts: true,
   theme: 'light',
   logoStyle: 'nexus',
+  accentColor: 'default',
+  fontSizePx: 14,
+  uiDensity: 'standard',
+  defaultChatMode: 'adaptive',
+  runningTaskAction: 'steer',
+  soundAlerts: true,
+  voiceDictionary: [],
 };
 
 export const INITIAL_NOTIFICATION_SETTINGS: NotificationSettings = {

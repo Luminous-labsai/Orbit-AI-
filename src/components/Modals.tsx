@@ -259,6 +259,7 @@ export function FilePreviewModal({
   file,
   onClose,
   onUseInTask,
+  onOpenInCanvas,
   onRemove,
   onRenameFile,
   onDownloadFile,
@@ -266,6 +267,7 @@ export function FilePreviewModal({
   file: LibraryFile;
   onClose: () => void;
   onUseInTask: (file: LibraryFile) => void;
+  onOpenInCanvas?: (file: LibraryFile) => void;
   onRemove: (id: string) => void;
   onRenameFile?: (id: string, newName: string) => { ok: boolean; error?: string } | void;
   onDownloadFile?: (file: LibraryFile) => void;
@@ -305,7 +307,14 @@ export function FilePreviewModal({
     >
       <div className="flex items-center justify-between gap-3 rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5">
         <div className="flex min-w-0 items-center gap-3">
-          <LibraryFileBadge extension={file.extension} />
+          <LibraryFileBadge
+            extension={file.extension}
+            name={file.name}
+            typeLabel={file.typeLabel}
+            base64Data={file.base64Data}
+            mimeType={file.mimeType}
+            content={file.content}
+          />
           <div className="min-w-0">
             <div className="text-[13px] font-semibold text-orbit-ink">
               Indexed in Orbit Library
@@ -386,32 +395,64 @@ export function FilePreviewModal({
         </p>
       </div>
 
-      {file.content && (
-        <div className="mt-4">
-          <div className="flex items-center justify-between">
-            <span className="text-[12.5px] font-semibold text-orbit-ink-secondary">
-              Extracted content preview
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowRaw((prev) => !prev)}
-              className="cursor-pointer text-[11.5px] font-medium text-orbit-teal hover:underline"
-            >
-              {showRaw ? 'Formatted view' : 'Raw source'}
-            </button>
-          </div>
-          <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5 text-[12.5px] leading-relaxed text-orbit-ink-body">
-            {showRaw ? (
-              <pre className="whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed text-orbit-ink-body">
-                {file.content.slice(0, 3000)}
-                {file.content.length > 3000 ? '\n…' : ''}
-              </pre>
-            ) : (
-              <MarkdownRenderer content={file.content.slice(0, 3000)} />
-            )}
-          </div>
-        </div>
-      )}
+      {(() => {
+        const isImage =
+          Boolean(file.mimeType?.startsWith('image/')) ||
+          /\.(png|jpe?g|gif|webp|svg)$/i.test(file.name);
+        const imageSrc = file.base64Data
+          ? `data:${file.mimeType || 'image/png'};base64,${file.base64Data}`
+          : file.mimeType === 'image/svg+xml' && file.content?.includes('<svg')
+          ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.content)}`
+          : null;
+
+        if (isImage && imageSrc) {
+          return (
+            <div className="mt-4 overflow-hidden rounded-xl border border-orbit-border bg-orbit-surface-soft p-3">
+              <div className="mb-2 text-[12px] font-semibold text-orbit-ink-secondary">
+                Visual preview
+              </div>
+              <div className="flex max-h-72 items-center justify-center overflow-hidden rounded-lg bg-orbit-canvas/70 p-2">
+                <img
+                  src={imageSrc}
+                  alt={file.name}
+                  className="max-h-64 max-w-full rounded-md object-contain shadow-xs"
+                />
+              </div>
+            </div>
+          );
+        }
+
+        if (file.content) {
+          return (
+            <div className="mt-4">
+              <div className="flex items-center justify-between">
+                <span className="text-[12.5px] font-semibold text-orbit-ink-secondary">
+                  Extracted content preview
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowRaw((prev) => !prev)}
+                  className="cursor-pointer text-[11.5px] font-medium text-orbit-teal hover:underline"
+                >
+                  {showRaw ? 'Formatted view' : 'Raw source'}
+                </button>
+              </div>
+              <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-orbit-border bg-orbit-surface-soft p-3.5 text-[12.5px] leading-relaxed text-orbit-ink-body">
+                {showRaw ? (
+                  <pre className="whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed text-orbit-ink-body">
+                    {file.content.slice(0, 3000)}
+                    {file.content.length > 3000 ? '\n…' : ''}
+                  </pre>
+                ) : (
+                  <MarkdownRenderer content={file.content.slice(0, 3000)} />
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        return null;
+      })()}
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-orbit-border-subtle pt-4">
         <div className="flex items-center gap-1.5">
@@ -438,7 +479,7 @@ export function FilePreviewModal({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -446,6 +487,21 @@ export function FilePreviewModal({
           >
             Close
           </button>
+          {onOpenInCanvas &&
+            (Boolean(file.mimeType?.startsWith('image/')) ||
+              /\.(png|jpe?g|gif|webp|svg)$/i.test(file.name)) &&
+            Boolean(file.base64Data || file.content) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenInCanvas(file);
+                  onClose();
+                }}
+                className="cursor-pointer rounded-xl border border-orbit-teal-border bg-orbit-teal-soft px-4 py-2 text-[13px] font-medium text-orbit-teal hover:bg-orbit-teal/15"
+              >
+                Open in Canvas
+              </button>
+            )}
           <button
             type="button"
             onClick={() => {
@@ -1767,7 +1823,7 @@ export function AllTasksModal({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Completed' | 'In progress' | 'Stopped'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Completed' | 'In progress' | 'Blocked' | 'Stopped'>('All');
 
   const filtered = tasks.filter((t) => {
     const matchesStatus = statusFilter === 'All' || t.status === statusFilter;
@@ -1799,7 +1855,7 @@ export function AllTasksModal({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['All', 'Completed', 'In progress', 'Stopped'] as const).map((status) => (
+          {(['All', 'Completed', 'In progress', 'Blocked', 'Stopped'] as const).map((status) => (
             <button
               key={status}
               type="button"
@@ -1836,11 +1892,17 @@ export function AllTasksModal({
                   <div className="truncate text-[13.5px] font-medium text-orbit-ink">
                     {task.title}
                   </div>
-                  <div className="text-[12px] text-orbit-muted-2">{task.updatedAt}</div>
+                  <div className="text-[12px] text-orbit-muted-2 tabular-nums">{task.updatedAt}</div>
                 </div>
               </button>
               <div className="flex shrink-0 items-center gap-1.5">
-                <span className="rounded-full bg-orbit-pill px-2.5 py-0.5 text-[11px] font-medium text-orbit-ink-secondary">
+                <span
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                    task.status === 'Blocked'
+                      ? 'bg-orbit-danger-soft text-orbit-danger'
+                      : 'bg-orbit-pill text-orbit-ink-secondary'
+                  }`}
+                >
                   {task.status}
                 </span>
                 {onDeleteTask && (

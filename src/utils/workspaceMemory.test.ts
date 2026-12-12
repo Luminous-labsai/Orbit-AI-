@@ -884,3 +884,45 @@ test('recordArtifactVersionSnapshot, restoreArtifactVersionSnapshot, and createA
   assert.equal(promotedDeck.slides?.length, 2);
 });
 
+test('ensureUniqueChatTitle prevents duplicate titles across Recent chats while allowing self-updates', async () => {
+  const { ensureUniqueChatTitle } = await import('./workspaceMemory');
+  const existing = [
+    { id: 't1', title: 'Autumn Leaf Color Science' },
+    { id: 't2', title: 'Autumn Leaf Color Science (2)' },
+  ];
+
+  assert.equal(
+    ensureUniqueChatTitle('Autumn Leaf Color Science', existing),
+    'Autumn Leaf Color Science (3)'
+  );
+  assert.equal(
+    ensureUniqueChatTitle('Autumn Leaf Color Science', existing, 't1'),
+    'Autumn Leaf Color Science'
+  );
+  assert.equal(
+    ensureUniqueChatTitle('Quantum Entanglement Primer', existing),
+    'Quantum Entanglement Primer'
+  );
+});
+
+test('ensureUniqueChatTitle prevents duplicate titles across Recent chats while allowing self-updates', async () => {
+  const { ensureUniqueChatTitle } = await import('./workspaceMemory');
+  const existing = [
+    { id: 't1', title: 'Autumn Leaf Color Science' },
+    { id: 't2', title: 'Autumn Leaf Color Science (2)' },
+  ];
+
+  assert.equal(
+    ensureUniqueChatTitle('Autumn Leaf Color Science', existing),
+    'Autumn Leaf Color Science (3)'
+  );
+  assert.equal(
+    ensureUniqueChatTitle('Autumn Leaf Color Science', existing, 't1'),
+    'Autumn Leaf Color Science'
+  );
+  assert.equal(
+    ensureUniqueChatTitle('Quantum Entanglement Primer', existing),
+    'Quantum Entanglement Primer'
+  );
+});
+

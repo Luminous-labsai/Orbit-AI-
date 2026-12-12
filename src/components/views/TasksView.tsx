@@ -1,28 +1,38 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUp,
   ArrowUpRight,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
+  Clock,
   Columns2,
+  FileSpreadsheet,
   FileText,
   Folder,
+  FolderOpen,
   History,
+  Image as ImageIcon,
   Layers,
+  Loader2,
   Mic,
   Paperclip,
   Pause,
   Play,
   Plug,
   Plus,
+  Presentation,
   Puzzle,
   Search,
   Send,
   Share2,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Square,
   X,
 } from 'lucide-react';
@@ -31,6 +41,7 @@ import {
   AgentMode,
   ArtifactItem,
   ChatMessage,
+  ImageAspectRatio,
   IntegrationItem,
   LibraryFile,
   ProfileSettings,
@@ -40,6 +51,11 @@ import {
   WorkspaceSkill,
 } from '../../types/orbit';
 import { buildContextMentions } from '../../utils/agentEngine';
+import { DESIGN_VIEW_STARTERS, IMAGE_STYLE_PRESETS } from '../../utils/canvasDesign';
+import { SLIDE_TEMPLATE_PRESETS } from '../../utils/canvasStudio';
+import { SUGGESTED_TASKS } from '../../data/orbitSeed';
+import { buildTaskProgressSummary } from '../../utils/manusTimeline';
+import type { ImageEditSubmitPayload } from '../DesignCanvasView';
 import {
   MAX_TASK_PROMPT_CHARS,
   WARN_TASK_PROMPT_CHARS,
@@ -93,6 +109,7 @@ interface TasksViewProps {
   onApproveAction: (messageId: string) => void;
   onReviewAction?: (messageId: string) => void;
   onSkipAction: (messageId: string) => void;
+  onEditMessage?: (messageId: string, nextContent: string) => void;
   onRegenerateMessage: (messageId: string) => void;
   activeTask: ActiveWorkspaceTask;
   artifactsById: Record<string, ArtifactItem>;
@@ -105,6 +122,12 @@ interface TasksViewProps {
   onOpenMessageInCanvas?: (message: ChatMessage, suggestedTitle?: string) => void;
   onUpdateArtifact: (updated: ArtifactItem) => void;
   onReviseArtifact: (instruction: string) => void;
+  onReviseImageArtifact?: (payload: ImageEditSubmitPayload) => Promise<void> | void;
+  onStartDesignStarter?: (
+    prompt: string,
+    aspectRatio?: ImageAspectRatio,
+    suggestedTitle?: string
+  ) => void;
   isRevisingArtifact?: boolean;
   onSaveArtifactToLibrary: (artifact: ArtifactItem) => void;
   onShareArtifact?: (artifact: ArtifactItem, target?: string) => void;
@@ -152,6 +175,7 @@ export function TasksView({
   onApproveAction,
   onReviewAction,
   onSkipAction,
+  onEditMessage,
   onRegenerateMessage,
   activeTask,
   artifactsById,
@@ -164,6 +188,8 @@ export function TasksView({
   onOpenMessageInCanvas,
   onUpdateArtifact,
   onReviseArtifact,
+  onReviseImageArtifact,
+  onStartDesignStarter,
   isRevisingArtifact = false,
   onSaveArtifactToLibrary,
   onShareArtifact,
@@ -210,6 +236,13 @@ export function TasksView({
   const [skillsSearchQuery, setSkillsSearchQuery] = useState('');
   const [connectorsMenuOpen, setConnectorsMenuOpen] = useState(false);
   const [connectorSearchQuery, setConnectorSearchQuery] = useState('');
+  const [taskProgressExpanded, setTaskProgressExpanded] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [canvasSubView, setCanvasSubView] = useState<'deliverable' | 'computer'>('deliverable');
+  const [homeLauncherTab, setHomeLauncherTab] = useState<
+    'default' | 'slides' | 'wide-research' | 'spreadsheet'
+  >('default');
+  const [slideDeckCount, setSlideDeckCount] = useState<'5–7 slides' | '8–12 slides'>('5–7 slides');
 
   const activeSkill = activeSkillId
     ? skills.find((s) => s.id === activeSkillId) ?? null
@@ -226,7 +259,22 @@ export function TasksView({
     setPlusMenuOpen(false);
     setPlusSubmenu(null);
     setConnectorsMenuOpen(false);
+    setTaskProgressExpanded(false);
+    setCanvasSubView('deliverable');
+    setHomeLauncherTab('default');
   }, [activeTabId, activeTask.id, messages.length === 0]);
+
+  useEffect(() => {
+    if (!isRunning) {
+      setElapsedSeconds(0);
+      return;
+    }
+    if (isPaused) return;
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRunning, isPaused]);
 
   useEffect(() => {
     setActiveMentionIndex(0);
@@ -1442,18 +1490,382 @@ export function TasksView({
       }`}
     >
       {!inConversation ? (
-        /* Clean Centered Empty Chat & Bottom-Anchored Composer */
+        /* Clean Centered Empty Chat or Manus Design View Starter Canvas */
         <div className="flex min-h-0 flex-1 flex-col justify-between px-4 pb-5 pt-6 sm:px-8 sm:pb-7">
-          <div className="flex flex-1 flex-col items-center justify-center px-2 text-center">
-            <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl border border-orbit-border bg-orbit-surface shadow-xs">
-              <OrbitLogo size={26} variant={logoVariant} />
-            </div>
-            <h1 className="font-display text-[24px] font-semibold tracking-tight text-orbit-ink sm:text-[28px]">
-              What can I help with?
-            </h1>
-          </div>
+          {canvasMode ? (
+            <div className="mx-auto flex w-full max-w-[840px] flex-1 flex-col justify-center py-4">
+              <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h1 className="font-display text-[22px] font-semibold tracking-tight text-orbit-ink sm:text-[26px]">
+                    Create a design
+                  </h1>
+                  <p className="mt-1 text-[13px] text-orbit-muted">
+                    Choose a curated starter artwork or apply a style preset, then customize with natural edits.
+                  </p>
+                </div>
 
-          <div className="mx-auto w-full max-w-[760px] shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5" aria-label="Style presets">
+                  {IMAGE_STYLE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        const existing = promptValue.trim();
+                        const base = existing.startsWith(preset.promptPrefix)
+                          ? existing
+                          : `${preset.promptPrefix}${existing}`;
+                        onPromptChange(base);
+                        textareaRef.current?.focus();
+                      }}
+                      className="cursor-pointer rounded-xl border border-orbit-border bg-orbit-surface px-3 py-1.5 text-[12px] font-medium text-orbit-ink-secondary transition-colors hover:border-orbit-border-strong hover:bg-orbit-surface-soft hover:text-orbit-ink"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                aria-label="Design View starter templates"
+                className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+              >
+                {DESIGN_VIEW_STARTERS.map((starter) => (
+                  <button
+                    key={starter.id}
+                    type="button"
+                    onClick={() => {
+                      if (onStartDesignStarter) {
+                        onStartDesignStarter(
+                          starter.prompt,
+                          starter.aspectRatio,
+                          starter.title
+                        );
+                      } else {
+                        onRunTask(starter.prompt);
+                      }
+                    }}
+                    className="group flex min-h-[118px] cursor-pointer items-center justify-between gap-3 rounded-2xl border border-orbit-border bg-orbit-surface p-3.5 text-left transition-all hover:border-orbit-border-strong hover:bg-orbit-surface-soft hover:shadow-sm"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col justify-between self-stretch py-0.5">
+                      <div>
+                        <div className="text-[13.5px] font-semibold text-orbit-ink transition-colors group-hover:text-orbit-teal">
+                          {starter.title}
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-orbit-muted">
+                          {starter.subtitle}
+                        </p>
+                      </div>
+                      <div className="mt-2 flex items-center gap-2 text-[11px] font-medium text-orbit-muted-2 tabular-nums">
+                        <span>{starter.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{starter.aspectRatio}</span>
+                      </div>
+                    </div>
+                    <div
+                      className={`relative h-[86px] w-[72px] shrink-0 overflow-hidden rounded-xl border border-orbit-border/70 bg-gradient-to-br ${starter.accentGradient} p-1 shadow-2xs transition-transform duration-200 group-hover:scale-[1.03]`}
+                    >
+                      <img
+                        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(starter.thumbnailSvg)}`}
+                        alt=""
+                        aria-hidden="true"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full rounded-lg object-cover shadow-xs"
+                      />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto flex w-full max-w-[760px] flex-1 flex-col items-center justify-center px-2 text-center">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-orbit-border bg-orbit-surface shadow-xs">
+                <OrbitLogo size={26} variant={logoVariant} />
+              </div>
+              <h1 className="font-display text-[24px] font-semibold tracking-tight text-orbit-ink sm:text-[30px]">
+                What can I help with?
+              </h1>
+              <p className="mt-1.5 max-w-xl text-[13.5px] text-orbit-muted">
+                Chat casually, orchestrate researched deliverables, or design visuals in Canvas.
+              </p>
+
+              {/* Manus-style Home Quick Capability Actions */}
+              <div
+                role="group"
+                aria-label="Quick capabilities"
+                className="mt-6 flex flex-wrap items-center justify-center gap-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHomeLauncherTab('default');
+                    if (!canvasMode && onToggleCanvasMode) {
+                      onToggleCanvasMode();
+                    }
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-orbit-border bg-orbit-surface px-3 py-2 text-[12.5px] font-medium text-orbit-ink-secondary shadow-2xs transition-colors hover:border-orbit-border-strong hover:bg-orbit-surface-soft hover:text-orbit-ink"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-orbit-purple" />
+                  <span>Create design</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={homeLauncherTab === 'slides'}
+                  onClick={() => {
+                    const next = homeLauncherTab === 'slides' ? 'default' : 'slides';
+                    setHomeLauncherTab(next);
+                    onAgentModeChange('agent');
+                    if (next === 'slides' && !promptValue.trim()) {
+                      onPromptChange(`Create a concise ${slideDeckCount} executive deck for `);
+                    }
+                    textareaRef.current?.focus();
+                  }}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-[12.5px] font-medium shadow-2xs transition-colors ${
+                    homeLauncherTab === 'slides'
+                      ? 'border-amber-500/40 bg-amber-500/10 text-orbit-ink'
+                      : 'border-orbit-border bg-orbit-surface text-orbit-ink-secondary hover:border-orbit-border-strong hover:bg-orbit-surface-soft hover:text-orbit-ink'
+                  }`}
+                >
+                  <Presentation className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Create slides</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={homeLauncherTab === 'wide-research'}
+                  onClick={() => {
+                    const next = homeLauncherTab === 'wide-research' ? 'default' : 'wide-research';
+                    setHomeLauncherTab(next);
+                    onAgentModeChange(next === 'wide-research' ? 'swarm' : 'research');
+                    if (next === 'wide-research' && !promptValue.trim()) {
+                      onPromptChange('Run Wide Research across multiple sources comparing ');
+                    }
+                    textareaRef.current?.focus();
+                  }}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-[12.5px] font-medium shadow-2xs transition-colors ${
+                    homeLauncherTab === 'wide-research'
+                      ? 'border-orbit-teal/40 bg-orbit-teal-soft text-orbit-teal'
+                      : 'border-orbit-border bg-orbit-surface text-orbit-ink-secondary hover:border-orbit-border-strong hover:bg-orbit-surface-soft hover:text-orbit-ink'
+                  }`}
+                >
+                  <Search className="h-3.5 w-3.5 text-orbit-teal" />
+                  <span>Wide research</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={homeLauncherTab === 'spreadsheet'}
+                  onClick={() => {
+                    const next = homeLauncherTab === 'spreadsheet' ? 'default' : 'spreadsheet';
+                    setHomeLauncherTab(next);
+                    onAgentModeChange('agent');
+                    if (next === 'spreadsheet' && !promptValue.trim()) {
+                      onPromptChange('Build a structured comparison spreadsheet with numeric totals for ');
+                    }
+                    textareaRef.current?.focus();
+                  }}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-[12.5px] font-medium shadow-2xs transition-colors ${
+                    homeLauncherTab === 'spreadsheet'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-orbit-border bg-orbit-surface text-orbit-ink-secondary hover:border-orbit-border-strong hover:bg-orbit-surface-soft hover:text-orbit-ink'
+                  }`}
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Spreadsheet</span>
+                </button>
+              </div>
+
+              {/* Guided Studio Presets OR Default Starter Workflows */}
+              {homeLauncherTab === 'slides' ? (
+                <div
+                  aria-label="Slide deck presets"
+                  className="mt-5 w-full rounded-2xl border border-orbit-border bg-orbit-surface p-3.5 text-left shadow-2xs"
+                >
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-orbit-ink">
+                      AI Slides Templates
+                    </span>
+                    <div className="flex items-center gap-1 rounded-lg border border-orbit-border bg-orbit-surface-soft p-0.5">
+                      {(['5–7 slides', '8–12 slides'] as const).map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => setSlideDeckCount(cnt)}
+                          className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
+                            slideDeckCount === cnt
+                              ? 'bg-orbit-surface font-semibold text-orbit-ink shadow-2xs'
+                              : 'text-orbit-muted hover:text-orbit-ink'
+                          }`}
+                        >
+                          {cnt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {SLIDE_TEMPLATE_PRESETS.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => {
+                          onAgentModeChange('agent');
+                          onPromptChange(
+                            `[Slide Theme: ${tpl.themeId} · ${slideDeckCount}] ${tpl.prompt}`
+                          );
+                          textareaRef.current?.focus();
+                        }}
+                        className="group flex cursor-pointer flex-col justify-between rounded-xl border border-orbit-border bg-orbit-surface-soft p-3 text-left transition-colors hover:border-orbit-teal/50 hover:bg-orbit-surface"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12.5px] font-semibold text-orbit-ink group-hover:text-orbit-teal">
+                            {tpl.label}
+                          </span>
+                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2 group-hover:text-orbit-teal" />
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-[11.5px] text-orbit-muted">
+                          {tpl.prompt}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : homeLauncherTab === 'wide-research' ? (
+                <div
+                  aria-label="Wide research swarm presets"
+                  className="mt-5 w-full rounded-2xl border border-orbit-border bg-orbit-surface p-3.5 text-left shadow-2xs"
+                >
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-orbit-ink">
+                      Wide Research · Parallel Swarm Workers Active
+                    </span>
+                    <span className="rounded-md bg-orbit-teal-soft px-2 py-0.5 text-[10.5px] font-semibold text-orbit-teal">
+                      Swarm Mode
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {[
+                      {
+                        title: 'Multi-Competitor Benchmark',
+                        prompt:
+                          'Run Wide Research across 4 specialist sub-agents to benchmark top 5 AI workspace platforms on annual pricing, security gates, MCP integrations, and retention controls, then synthesize a matrix.',
+                      },
+                      {
+                        title: 'Vendor RFP Scorecard',
+                        prompt:
+                          'Orchestrate parallel Wide Research comparing leading enterprise vector databases across P99 latency, pricing per million vectors, SOC-2 readiness, and hybrid search accuracy.',
+                      },
+                      {
+                        title: 'Regulatory & Market Scan',
+                        prompt:
+                          'Dispatch parallel research streams covering Q2 EU AI Act enterprise governance milestones, competitor compliance claims, and recommended rollout checklists.',
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.title}
+                        type="button"
+                        onClick={() => {
+                          onAgentModeChange('swarm');
+                          onPromptChange(preset.prompt);
+                          textareaRef.current?.focus();
+                        }}
+                        className="group flex cursor-pointer flex-col justify-between rounded-xl border border-orbit-border bg-orbit-surface-soft p-3 text-left transition-colors hover:border-orbit-teal/50 hover:bg-orbit-surface"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12.5px] font-semibold text-orbit-ink group-hover:text-orbit-teal">
+                            {preset.title}
+                          </span>
+                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2 group-hover:text-orbit-teal" />
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-[11.5px] text-orbit-muted">
+                          {preset.prompt}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : homeLauncherTab === 'spreadsheet' ? (
+                <div
+                  aria-label="Spreadsheet workbench presets"
+                  className="mt-5 w-full rounded-2xl border border-orbit-border bg-orbit-surface p-3.5 text-left shadow-2xs"
+                >
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-orbit-ink">
+                      Spreadsheet Workbench Starters
+                    </span>
+                    <span className="text-[11px] text-orbit-muted">
+                      Editable grid · Σ Sum/Avg · CSV & XLSX
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {[
+                      {
+                        title: 'SaaS TCO Comparison',
+                        prompt:
+                          'Create an interactive comparison spreadsheet of 5 enterprise collaboration suites with columns for Annual Seat Price ($), Implementation Fee ($), Projected 100-Seat Annual Cost ($), Connectors Count, and Approval Controls.',
+                      },
+                      {
+                        title: 'Q3 Cohort Revenue Model',
+                        prompt:
+                          'Generate a structured quarterly SaaS revenue projection table across Q1–Q4 with New ARR ($), Expansion ($), Churn ($), Net ARR ($), and Active Workspaces.',
+                      },
+                      {
+                        title: 'Channel ROI Scorecard',
+                        prompt:
+                          'Build an editable marketing channel ROI spreadsheet across Organic Search, Partner Webinars, Product Tutorials, and Paid Search showing Budget ($), Qualified Signups, CAC ($), and Pipeline Value ($).',
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.title}
+                        type="button"
+                        onClick={() => {
+                          onAgentModeChange('agent');
+                          onPromptChange(preset.prompt);
+                          textareaRef.current?.focus();
+                        }}
+                        className="group flex cursor-pointer flex-col justify-between rounded-xl border border-orbit-border bg-orbit-surface-soft p-3 text-left transition-colors hover:border-orbit-teal/50 hover:bg-orbit-surface"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12.5px] font-semibold text-orbit-ink group-hover:text-orbit-teal">
+                            {preset.title}
+                          </span>
+                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2 group-hover:text-orbit-teal" />
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-[11.5px] text-orbit-muted">
+                          {preset.prompt}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  aria-label="Suggested starter workflows"
+                  className="mt-5 grid w-full grid-cols-1 gap-2.5 text-left sm:grid-cols-3"
+                >
+                  {SUGGESTED_TASKS.map((task) => (
+                    <button
+                      key={task.id}
+                      type="button"
+                      onClick={() => {
+                        onPromptChange(task.prompt);
+                        textareaRef.current?.focus();
+                      }}
+                      className="group flex cursor-pointer flex-col justify-between rounded-2xl border border-orbit-border bg-orbit-surface p-3.5 transition-all hover:border-orbit-border-strong hover:bg-orbit-surface-soft hover:shadow-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-semibold text-orbit-ink group-hover:text-orbit-teal">
+                          {task.title}
+                        </span>
+                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-orbit-teal" />
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-orbit-muted">
+                        {task.description}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="mx-auto w-full max-w-[760px] shrink-0 pt-3">
             {renderComposer(true)}
           </div>
         </div>
@@ -1474,6 +1886,120 @@ export function TasksView({
         const isFullCanvas = effectiveLayout === 'canvas';
         const isChatOnly = effectiveLayout === 'chat';
 
+        const taskProgress = buildTaskProgressSummary({
+          messages,
+          activeTask,
+          activeArtifact,
+          isRunning,
+          isPaused,
+        });
+
+        const formattedElapsed = `${Math.floor(elapsedSeconds / 60)}:${String(
+          elapsedSeconds % 60
+        ).padStart(2, '0')}`;
+
+        const renderDockedTaskProgress = () => {
+          if (!taskProgress.visible) return null;
+          return (
+            <div
+              aria-label="Task progress"
+              className="mb-2.5 overflow-hidden rounded-2xl border border-orbit-border bg-orbit-surface shadow-2xs"
+            >
+              <button
+                type="button"
+                aria-expanded={taskProgressExpanded}
+                aria-label={`Task progress: Step ${taskProgress.currentStepNumber} of ${taskProgress.totalSteps}`}
+                onClick={() => setTaskProgressExpanded((prev) => !prev)}
+                className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2 text-left transition-colors hover:bg-orbit-surface-soft"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="flex h-6 w-7 shrink-0 flex-col justify-center gap-0.5 rounded-md border border-orbit-border bg-orbit-surface-soft px-1"
+                  >
+                    <span className="h-[2px] w-3.5 rounded-full bg-orbit-teal/70" />
+                    <span className="h-[2px] w-4 rounded-full bg-orbit-subtle-ink/70" />
+                    <span className="h-[2px] w-2.5 rounded-full bg-orbit-subtle-ink/50" />
+                  </span>
+
+                  {taskProgress.isRunning && !taskProgress.isPaused ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-orbit-teal" />
+                  ) : taskProgress.isPaused ? (
+                    <Pause className="h-3.5 w-3.5 shrink-0 text-orbit-muted-2" />
+                  ) : taskProgress.isFailed ? (
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-orbit-danger" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5 shrink-0 stroke-[2.5] text-emerald-600 dark:text-emerald-400" />
+                  )}
+
+                  <span className="truncate text-[13px] font-medium text-orbit-ink">
+                    {taskProgress.currentLabel}
+                  </span>
+
+                  {taskProgress.isRunning && (
+                    <span className="shrink-0 font-mono text-[11.5px] text-orbit-muted tabular-nums">
+                      {formattedElapsed}
+                    </span>
+                  )}
+                </div>
+
+                <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-orbit-muted tabular-nums">
+                  <span>
+                    Step {taskProgress.currentStepNumber}/{taskProgress.totalSteps}
+                  </span>
+                  {taskProgressExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  )}
+                </span>
+              </button>
+
+              {taskProgressExpanded && (
+                <div className="border-t border-orbit-border-soft px-3.5 py-2.5">
+                  <div className="mb-2 text-[11.5px] font-medium text-orbit-muted">
+                    Task progress
+                  </div>
+                  <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                    {taskProgress.phases.map((phase) => (
+                      <div
+                        key={phase.id}
+                        className="flex items-center justify-between gap-2 text-[12.5px]"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {phase.status === 'completed' ? (
+                            <Check className="h-3.5 w-3.5 shrink-0 stroke-[2.5] text-emerald-600 dark:text-emerald-400" />
+                          ) : phase.status === 'active' ? (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-orbit-teal" />
+                          ) : phase.status === 'failed' ? (
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-orbit-danger" />
+                          ) : (
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-orbit-subtle-ink" />
+                          )}
+                          <span
+                            className={`truncate ${
+                              phase.status === 'pending'
+                                ? 'text-orbit-muted'
+                                : 'font-medium text-orbit-ink'
+                            }`}
+                          >
+                            {phase.label}
+                          </span>
+                        </div>
+                        {phase.status === 'active' && taskProgress.isRunning && (
+                          <span className="shrink-0 font-mono text-[11px] text-orbit-muted tabular-nums">
+                            {formattedElapsed}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        };
+
         const chatColumnContent = (compactComposer = true) => (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
@@ -1485,16 +2011,24 @@ export function TasksView({
                   taskTitle={activeTask.title}
                   isPaused={isPaused}
                   onOpenArtifact={(artifactId) => {
+                    setCanvasSubView('deliverable');
                     onOpenArtifact(artifactId);
                   }}
                   onOpenMessageInCanvas={onOpenMessageInCanvas}
                   onApproveAction={onApproveAction}
                   onReviewAction={onReviewAction}
                   onSkipAction={onSkipAction}
+                  onEditMessage={onEditMessage}
                   onRegenerateMessage={onRegenerateMessage}
-                  onScheduleFromMessage={onScheduleFromTask}
                   onClickCitation={onOpenSourceFile}
                   onOpenIntegrations={onOpenIntegrations}
+                  onOpenLibrary={onOpenLibrary}
+                  onOpenTaskFiles={() => {
+                    setCanvasSubView('computer');
+                    if (isChatOnly) {
+                      setLayout('split');
+                    }
+                  }}
                   onConnectIntegration={onConnectIntegration}
                   onNotify={(t) => onNotify(t)}
                   logoVariant={logoVariant}
@@ -1505,6 +2039,7 @@ export function TasksView({
 
             <div className="border-t border-orbit-border-soft bg-orbit-canvas px-3 py-2 sm:px-6 sm:py-3">
               <div className={isSplit ? 'mx-auto max-w-[680px]' : 'mx-auto max-w-[760px]'}>
+                {renderDockedTaskProgress()}
                 {renderComposer(compactComposer)}
               </div>
             </div>
@@ -1515,11 +2050,24 @@ export function TasksView({
           <Suspense fallback={<ViewSuspenseFallback label="Loading Canvas editor..." />}>
             <ArtifactCanvasPane
               artifact={liveArtifact}
+              allArtifacts={Object.values(artifactsById)}
+              artifactsById={artifactsById}
+              messages={messages}
+              activeTask={activeTask}
+              libraryFiles={libraryFiles}
+              activeSubView={canvasSubView}
+              onChangeSubView={setCanvasSubView}
+              onSelectArtifact={(id) => {
+                setCanvasSubView('deliverable');
+                onOpenArtifact(id);
+              }}
+              onOpenSourceFile={onOpenSourceFile}
               integrations={integrations}
               isRevising={isRevisingArtifact}
               showInlineRevision={false}
               onUpdateArtifact={onUpdateArtifact}
               onReviseArtifact={onReviseArtifact}
+              onReviseImageArtifact={onReviseImageArtifact}
               onSaveToLibrary={onSaveArtifactToLibrary}
               onShareArtifact={onShareArtifact}
               onOpenIntegrations={onOpenIntegrations}
@@ -1600,6 +2148,33 @@ export function TasksView({
                         <span>Canvas</span>
                       </button>
                     </div>
+                  )}
+
+                  {(Object.keys(artifactsById).length > 0 ||
+                    messages.some((m) => (m.toolCalls?.length ?? 0) > 0)) && (
+                    <button
+                      type="button"
+                      aria-label="Open Task Files and Computer Trace"
+                      aria-pressed={!isChatOnly && canvasSubView === 'computer'}
+                      onClick={() => {
+                        if (!isChatOnly && canvasSubView === 'computer') {
+                          setCanvasSubView('deliverable');
+                        } else {
+                          setCanvasSubView('computer');
+                          if (isChatOnly) {
+                            setLayout('split');
+                          }
+                        }
+                      }}
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                        !isChatOnly && canvasSubView === 'computer'
+                          ? 'border-orbit-teal/40 bg-orbit-teal-soft text-orbit-teal'
+                          : 'border-orbit-border bg-orbit-surface text-orbit-ink-secondary hover:bg-orbit-subtle'
+                      }`}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>Files</span>
+                    </button>
                   )}
 
                   {isRunning && (

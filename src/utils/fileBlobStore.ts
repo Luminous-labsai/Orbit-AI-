@@ -1,8 +1,9 @@
-import type { LibraryFile } from '../types/orbit';
+import type { ArtifactItem, LibraryFile } from '../types/orbit';
 
 const BLOB_DB_NAME = 'orbit-file-blobs-v1';
 const BLOB_STORE_NAME = 'files';
 const BLOB_DB_VERSION = 1;
+const ARTIFACT_IMG_KEY_PREFIX = 'artimg:';
 
 export interface StoredFilePayload {
   id: string;
@@ -10,6 +11,20 @@ export interface StoredFilePayload {
   content?: string;
   base64Data?: string;
   mimeType?: string;
+  updatedAt: string;
+}
+
+export interface StoredArtifactImagePayload {
+  id: string;
+  artifactId: string;
+  imageUrl?: string;
+  secondaryImageUrl?: string;
+  maskDataUrl?: string;
+  svgContent?: string;
+  versionMedia?: Record<
+    number,
+    { imageUrl?: string; secondaryImageUrl?: string; svgContent?: string }
+  >;
   updatedAt: string;
 }
 
@@ -89,7 +104,11 @@ export async function loadLibraryFilePayloads(): Promise<Record<string, StoredFi
         const map: Record<string, StoredFilePayload> = {};
         const rows = Array.isArray(req.result) ? (req.result as StoredFilePayload[]) : [];
         for (const row of rows) {
-          if (row && typeof row.id === 'string') {
+          if (
+            row &&
+            typeof row.id === 'string' &&
+            !row.id.startsWith(ARTIFACT_IMG_KEY_PREFIX)
+          ) {
             map[row.id] = row;
           }
         }
@@ -105,6 +124,130 @@ export async function loadLibraryFilePayloads(): Promise<Record<string, StoredFi
       resolve({});
     }
   });
+}
+
+export async function saveArtifactImagePayloads(artifacts: ArtifactItem[]): Promise<boolean> {
+  const candidates = artifacts.filter(
+    (a) =>
+      a &&
+      (a.kind === 'image' ||
+        Boolean(a.imageUrl || a.secondaryImageUrl || a.maskDataUrl || a.svgContent))
+  );
+  if (candidates.length === 0) return true;
+  const db = await openBlobDatabase();
+  if (!db) return false;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(BLOB_STORE_NAME);
+      const nowIso = new Date().toISOString();
+      for (const art of candidates) {
+        const versionMedia: StoredArtifactImagePayload['versionMedia'] = {};
+        for (const snap of art.versions ?? []) {
+          if (snap.imageUrl || snap.secondaryImageUrl || snap.svgContent) {
+            versionMedia[snap.version] = {
+              imageUrl: snap.imageUrl,
+              secondaryImageUrl: snap.secondaryImageUrl,
+              svgContent: snap.svgContent,
+            };
+          }
+        }
+        const record: StoredArtifactImagePayload = {
+          id: `${ARTIFACT_IMG_KEY_PREFIX}${art.id}`,
+          artifactId: art.id,
+          imageUrl: art.imageUrl,
+          secondaryImageUrl: art.secondaryImageUrl,
+          maskDataUrl: art.maskDataUrl,
+          svgContent: art.svgContent,
+          versionMedia,
+          updatedAt: nowIso,
+        };
+        store.put(record);
+      }
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+export async function loadArtifactImagePayloads(): Promise<
+  Record<string, StoredArtifactImagePayload>
+> {
+  const db = await openBlobDatabase();
+  if (!db) return {};
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(BLOB_STORE_NAME, 'readonly');
+      const store = tx.objectStore(BLOB_STORE_NAME);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const map: Record<string, StoredArtifactImagePayload> = {};
+        const rows = Array.isArray(req.result)
+          ? (req.result as StoredArtifactImagePayload[])
+          : [];
+        for (const row of rows) {
+          if (
+            row &&
+            typeof row.id === 'string' &&
+            row.id.startsWith(ARTIFACT_IMG_KEY_PREFIX) &&
+            typeof row.artifactId === 'string'
+          ) {
+            map[row.artifactId] = row;
+          }
+        }
+        db.close();
+        resolve(map);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve({});
+      };
+    } catch {
+      db.close();
+      resolve({});
+    }
+  });
+}
+
+export function hydrateArtifactWithImagePayload(
+  artifact: ArtifactItem | null | undefined,
+  payloads: Record<string, StoredArtifactImagePayload>
+): ArtifactItem | null | undefined {
+  if (!artifact) return artifact;
+  const stored = payloads[artifact.id];
+  if (!stored) return artifact;
+  return {
+    ...artifact,
+    imageUrl: artifact.imageUrl || stored.imageUrl,
+    secondaryImageUrl: artifact.secondaryImageUrl || stored.secondaryImageUrl,
+    maskDataUrl: artifact.maskDataUrl || stored.maskDataUrl,
+    svgContent: artifact.svgContent || stored.svgContent,
+    versions: artifact.versions?.map((snap) => {
+      const vm = stored.versionMedia?.[snap.version];
+      if (!vm) return snap;
+      return {
+        ...snap,
+        imageUrl: snap.imageUrl || vm.imageUrl,
+        secondaryImageUrl: snap.secondaryImageUrl || vm.secondaryImageUrl,
+        svgContent: snap.svgContent || vm.svgContent,
+      };
+    }),
+  };
 }
 
 export async function deleteLibraryFilePayload(fileId: string): Promise<void> {

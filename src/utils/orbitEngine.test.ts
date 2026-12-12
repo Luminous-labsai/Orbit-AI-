@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   analyzePromptComplexity,
   routeModel,
+  shouldActivateAgentPlanning,
   extractCandidateFacts,
   retrieveRelevantMemories,
   formatMemoryInjection,
@@ -12,6 +13,62 @@ import {
   AVAILABLE_MODELS,
   DEFAULT_LOCAL_MEMORIES,
 } from './orbitEngine';
+
+describe('Orbit Engine: 0. Conversational Chat vs Agent Planning Gate', () => {
+  it('skips Manus planning accordions for everyday chat, quick Q&A, and simple grammar edits', () => {
+    const qaGate = shouldActivateAgentPlanning({
+      prompt: 'Why do leaves change color in autumn?',
+      mode: 'agent',
+    });
+    assert.equal(qaGate.shouldPlan, false);
+
+    const editGate = shouldActivateAgentPlanning({
+      prompt: 'Fix the grammar in this sentence: Me and him goes to the store.',
+      mode: 'agent',
+    });
+    assert.equal(editGate.shouldPlan, false);
+
+    const fastPrefGate = shouldActivateAgentPlanning({
+      prompt: 'Outline 3 pricing tiers for SaaS',
+      mode: 'agent',
+      routingPreference: 'always_fast',
+    });
+    assert.equal(fastPrefGate.shouldPlan, false);
+  });
+
+  it('activates full planning for research, swarm, canvas, file attachments, or deep complexity', () => {
+    assert.equal(
+      shouldActivateAgentPlanning({
+        prompt: 'Research 2026 enterprise AI pricing trends and compare leaders',
+        mode: 'agent',
+      }).shouldPlan,
+      true
+    );
+    assert.equal(
+      shouldActivateAgentPlanning({
+        prompt: 'Summarize key points',
+        mode: 'agent',
+        attachedFilesCount: 1,
+      }).shouldPlan,
+      true
+    );
+    assert.equal(
+      shouldActivateAgentPlanning({
+        prompt: 'Explain recursion',
+        mode: 'research',
+      }).shouldPlan,
+      true
+    );
+    assert.equal(
+      shouldActivateAgentPlanning({
+        prompt: 'Explain recursion',
+        mode: 'agent',
+        canvasRequested: true,
+      }).shouldPlan,
+      true
+    );
+  });
+});
 
 describe('Orbit Engine: 1. Auto-Pick the Right Model', () => {
   it('routes simple tasks (grammar fix, short summary) to fast/cheap model', () => {

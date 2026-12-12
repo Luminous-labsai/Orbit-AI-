@@ -234,6 +234,119 @@ export function analyzePromptComplexity(
   };
 }
 
+const MULTI_STEP_TASK_CUE_PATTERN =
+  /\b(search\s+(?:the\s+)?web|look\s+up|latest|news|current\s+(?:price|prices|trends?|market|stats?)|research|forecast|market\s+(?:size|share|analysis)|benchmark|audit|forensic|compare|comparison|matrix|versus|\bvs\.?\b|step[- ]by[- ]step|workflow|pipeline|roadmap|strategy|slide\s*deck|slides|presentation|report|dashboard|spreadsheet|schedule|automate|automation|execute|multi[- ]step|analy[sz]e|canvas|slack|gmail|google\s*(?:drive|docs?|calendar)|notion|github|linear|jira|hubspot|composio|(?:draft|build|create|generate)\s+(?:me\s+)?(?:a|an)\s+(?:comprehensive|detailed|full|launch|strategy|executive|q[1-4]|html|code|pricing|slide|deck|report|table|matrix|component|app|script|brief|summary|plan|memo))\b/i;
+
+export interface AgentPlanningGateInput {
+  prompt: string;
+  mode?: 'agent' | 'research' | 'fast' | 'swarm';
+  attachedFilesCount?: number;
+  canvasRequested?: boolean;
+  hasActiveArtifact?: boolean;
+  matchedWriteApp?: boolean;
+  hasLiveAppContext?: boolean;
+  routingPreference?: OrbitEngineSettings['routingPreference'];
+}
+
+export interface AgentPlanningGateResult {
+  shouldPlan: boolean;
+  complexity: ReturnType<typeof analyzePromptComplexity>;
+  reason: string;
+}
+
+export function shouldActivateAgentPlanning(
+  input: AgentPlanningGateInput
+): AgentPlanningGateResult {
+  const clean = (input.prompt || '').trim();
+  const attachedFilesCount = input.attachedFilesCount ?? 0;
+  const complexity = analyzePromptComplexity(clean, attachedFilesCount);
+  const mode = input.mode ?? 'agent';
+
+  if (mode === 'research' || mode === 'swarm') {
+    return {
+      shouldPlan: true,
+      complexity,
+      reason: `${mode} mode explicitly uses multi-phase planning`,
+    };
+  }
+
+  if (input.canvasRequested || input.hasActiveArtifact) {
+    return {
+      shouldPlan: true,
+      complexity,
+      reason: 'Canvas deliverable workflow requires execution steps',
+    };
+  }
+
+  if (attachedFilesCount > 0 || input.matchedWriteApp || input.hasLiveAppContext) {
+    return {
+      shouldPlan: true,
+      complexity,
+      reason: 'External files or connected apps require tool execution steps',
+    };
+  }
+
+  if (/https?:\/\//i.test(clean)) {
+    return {
+      shouldPlan: true,
+      complexity,
+      reason: 'Explicit URL target requires browser/fetch planning',
+    };
+  }
+
+  if (input.routingPreference === 'always_reasoning') {
+    return {
+      shouldPlan: true,
+      complexity,
+      reason: 'Orbit Engine locked to Always Deep Reasoning',
+    };
+  }
+
+  if (input.routingPreference === 'always_fast') {
+    return {
+      shouldPlan: false,
+      complexity,
+      reason: 'Orbit Engine locked to Always Fast conversational tier',
+    };
+  }
+
+  if (!clean) {
+    return {
+      shouldPlan: false,
+      complexity,
+      reason: 'Empty prompt defaults to chat mode',
+    };
+  }
+
+  if (
+    complexity.reasoningNeeded ||
+    complexity.score >= 55 ||
+    complexity.category === 'complex_architecture' ||
+    complexity.category === 'deep_reasoning' ||
+    complexity.category === 'multimodal_doc'
+  ) {
+    return {
+      shouldPlan: true,
+      complexity,
+      reason: `Orbit Engine complexity score ${complexity.score}/100 (${complexity.category}) warrants planning`,
+    };
+  }
+
+  if (MULTI_STEP_TASK_CUE_PATTERN.test(clean)) {
+    return {
+      shouldPlan: true,
+      complexity,
+      reason: 'Prompt contains multi-step deliverable or tool cues',
+    };
+  }
+
+  return {
+    shouldPlan: false,
+    complexity,
+    reason: `Orbit Engine classified prompt as conversational ${complexity.category}`,
+  };
+}
+
 export function routeModel(
   prompt: string,
   options?: {
